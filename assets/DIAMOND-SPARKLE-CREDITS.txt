@@ -1,0 +1,6 @@
+Diamond-like particle glitter credits
+- Hash / iqnoise family: Inigo Quilez (https://iquilezles.org) — commonly shared MIT-style reuse
+- Glitter flake shading approach adapted from leannepepper/three-glitter-material
+  https://github.com/leannepepper/three-glitter-material (Phong onBeforeCompile glitter)
+- View-dependent stochastic flash idea aligned with open sparkle materials (e.g. merrypranxter/sparkles)
+Applied to birthday-cake particle instances for specular diamond shine without soft global wash.
