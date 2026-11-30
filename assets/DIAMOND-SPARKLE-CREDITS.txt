@@ -4,3 +4,9 @@ Diamond-like particle glitter credits
   https://github.com/leannepepper/three-glitter-material (Phong onBeforeCompile glitter)
 - View-dependent stochastic flash idea aligned with open sparkle materials (e.g. merrypranxter/sparkles)
 Applied to birthday-cake particle instances for specular diamond shine without soft global wash.
+
+Four-point star flare pass
+- Adapted from ehsanwwe/diamond-shader-lab src/shaders/flare.ts
+  https://github.com/ehsanwwe/diamond-shader-lab/blob/main/src/shaders/flare.ts
+- License: MIT — Copyright (c) 2026 Ehsan Moradi
+  (include this notice; see upstream LICENSE)
