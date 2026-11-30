@@ -1,7 +1,0 @@
-Pineapple Birthday Cake Kit assets
-Source: Pineapple-Birthday-Cake-Kit (Cake-kit-notes.md)
-
-"These are original assets you can edit and publish in your birthday site."
-
-Used here: assembled four-tier pineapple cake (frosting, cream, pineapple, kiwi, blueberries).
-Baked to mesh.bin / mesh.json + textures for static GitHub Pages loading.
