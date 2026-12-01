@@ -18,7 +18,10 @@
     const NEBULA_MS = 4800;
     const CAKE_MS = 5000;
     const HOLD_MS = 1600;
-    const MAX_SKY = 1600;
+    // Cap stars so post-fireworks morph + diamond draw never main-thread freezes.
+    const MAX_SKY = 720;
+    // Hard handoff if the star story stalls (keeps #intro-gate from blocking cake gestures).
+    const HANDOFF_WATCHDOG_MS = 52000;
     // Match birthday-cake-v3 particle cake constants from the R3F bundle.
     const CAKE_LA = 10.2;
     const CAKE_PP = 7.6;
@@ -297,9 +300,18 @@
     let phaseStart = 0;
     let wordIndex = 0;
     let wordSub = "morph"; // morph | hold
+    let wordsStarted = false;
+    let midHarvestDone = false;
+    let handoffWatch = 0;
     let variantCursor = 0;
     const glyphCanvas = document.createElement("canvas");
     const glyphCtx = glyphCanvas.getContext("2d", { willReadFrequently: true });
+    // Warm fonts during fireworks so word sampling never blocks the phase machine.
+    try {
+      if (document.fonts && document.fonts.load) {
+        document.fonts.load('italic 500 40px "Playfair Display"').catch(() => {});
+      }
+    } catch (_) {}
 
     function between(a, b) {
       return a + Math.random() * (b - a);
@@ -721,8 +733,10 @@
       }
       sparks = keepSparks;
       if (forceMore) {
-        const want = Math.min(MAX_SKY, W < 720 ? 900 : 1500);
-        while (skyStars.length < want) {
+        const want = Math.min(MAX_SKY, W < 720 ? 420 : 640);
+        // Cap how many we invent in one call to avoid a one-frame hitch after fireworks.
+        let budget = 180;
+        while (skyStars.length < want && budget-- > 0) {
           skyStars.push(makeCakeStyleStar(between(0, W), between(0, H)));
         }
       }
@@ -733,29 +747,27 @@
       const base = Math.min(W, H);
       const fontPx = Math.round(base * 0.042 * (scale || 1));
       const pad = Math.ceil(fontPx * 0.35);
-      glyphCanvas.width = Math.max(64, Math.min(2048, Math.floor(W * 0.92)));
-      glyphCanvas.height = Math.max(48, Math.floor(fontPx * 2.4));
+      // Keep glyph bitmap modest — full-bleed 2k getImageData was freezing the tab.
+      glyphCanvas.width = Math.max(64, Math.min(1100, Math.floor(W * 0.88)));
+      glyphCanvas.height = Math.max(48, Math.floor(fontPx * 2.2));
       glyphCtx.clearRect(0, 0, glyphCanvas.width, glyphCanvas.height);
       glyphCtx.fillStyle = "#fff";
       glyphCtx.strokeStyle = "#fff";
       glyphCtx.textAlign = "center";
       glyphCtx.textBaseline = "middle";
       glyphCtx.font = `italic 500 ${fontPx}px "Playfair Display","Noto Serif SC",serif`;
-      // Shrink-to-fit long lines
       let fs = fontPx;
       while (fs > 12 && glyphCtx.measureText(text).width > glyphCanvas.width - pad * 2) {
         fs -= 1;
         glyphCtx.font = `italic 500 ${fs}px "Playfair Display","Noto Serif SC",serif`;
       }
-      // Stroke + fill so particle letters stay legible (not missing stems)
       glyphCtx.lineWidth = Math.max(1.8, fs * 0.055);
       glyphCtx.lineJoin = "round";
       glyphCtx.strokeText(text, glyphCanvas.width / 2, glyphCanvas.height / 2);
       glyphCtx.fillText(text, glyphCanvas.width / 2, glyphCanvas.height / 2);
       const { data, width, height } = glyphCtx.getImageData(0, 0, glyphCanvas.width, glyphCanvas.height);
       const hits = [];
-      // Coarser sampling → discrete diamond letters instead of a soft glow fill
-      const step = Math.max(2, Math.round(fs / 14));
+      const step = Math.max(3, Math.round(fs / 12));
       for (let y = 0; y < height; y += step) {
         for (let x = 0; x < width; x += step) {
           if (data[(y * width + x) * 4 + 3] > 160) hits.push({ x, y });
@@ -788,15 +800,12 @@
     function assignWordTargets(lineSpec) {
       snapshotFromPositions();
       const pts = sampleTextPoints(lineSpec.text, lineSpec.scale);
-      // Stable left-to-right assignment so reform between lines stays readable
-      const order = skyStars
-        .map((s, i) => ({ i, x: s.x, y: s.y }))
-        .sort((a, b) => a.x - b.x || a.y - b.y);
-      const ptsSorted = pts.slice().sort((a, b) => a.x - b.x || a.y - b.y);
-      for (let k = 0; k < order.length; k++) {
-        const s = skyStars[order[k].i];
-        s.tx = ptsSorted[k].x;
-        s.ty = ptsSorted[k].y;
+      // Index-order assign (O(n)) — avoid per-line O(n log n) sort hitch on weak devices.
+      for (let i = 0; i < skyStars.length; i++) {
+        const s = skyStars[i];
+        const p = pts[i % pts.length];
+        s.tx = p.x;
+        s.ty = p.y;
         s.alpha = Math.min(1, Math.max(0.8, s.alpha));
       }
     }
@@ -1010,7 +1019,15 @@
       phase = "leaving";
       alive = false;
       if (raf) cancelAnimationFrame(raf);
+      if (handoffWatch) {
+        window.clearTimeout(handoffWatch);
+        handoffWatch = 0;
+      }
+      // Drop the gate's hit target immediately so cake gestures/camera are never blocked.
       root.style.pointerEvents = "none";
+      try {
+        root.style.cursor = "default";
+      } catch (_) {}
       loadCakeBundle();
       window.setTimeout(() => {
         root.style.transition = "opacity 1.35s ease";
@@ -1057,34 +1074,50 @@
         return;
       }
 
+      // Never leave #intro-gate covering the cake if the star story stalls.
+      if (handoffWatch) window.clearTimeout(handoffWatch);
+      handoffWatch = window.setTimeout(() => {
+        if (!finished) leaveToCake();
+      }, HANDOFF_WATCHDOG_MS);
+
       harvestSkyFromField(true);
+      midHarvestDone = false;
+      wordsStarted = false;
       setPhase("linger");
       if (raf) cancelAnimationFrame(raf);
       raf = requestAnimationFrame(loop);
     }
 
     function startWords() {
-      const go = () => {
-        wordIndex = 0;
-        wordSub = "morph";
+      // CRITICAL: must be once — previously called every RAF while fonts.load pending,
+      // stacking getImageData work and freezing the tab (and trapping gestures under the gate).
+      if (wordsStarted || finished) return;
+      wordsStarted = true;
+      wordIndex = 0;
+      wordSub = "morph";
+      try {
         assignWordTargets(LINES[0]);
-        setPhase("words");
-      };
-      // Ensure Playfair italic is available so glyph sampling matches the brand face.
-      if (document.fonts && document.fonts.load) {
-        document.fonts
-          .load('italic 500 40px "Playfair Display"')
-          .then(() => go())
-          .catch(() => go());
-      } else {
-        go();
+      } catch (_) {
+        // If glyph sampling fails, still advance so we never freeze on linger.
       }
+      setPhase("words");
     }
 
     function advanceSequence(now) {
       const elapsed = now - phaseStart;
       if (phase === "linger") {
-        if (elapsed > LINGER_MS * 0.2) harvestSkyFromField(false);
+        // One mid-linger harvest only (not every frame).
+        if (!midHarvestDone && elapsed > LINGER_MS * 0.2) {
+          midHarvestDone = true;
+          harvestSkyFromField(false);
+        }
+        // Top up sky stars across a few frames instead of one hitchy burst.
+        if (skyStars.length < Math.min(MAX_SKY, W < 720 ? 420 : 640)) {
+          let budget = 60;
+          while (skyStars.length < Math.min(MAX_SKY, W < 720 ? 420 : 640) && budget-- > 0) {
+            skyStars.push(makeCakeStyleStar(between(0, W), between(0, H)));
+          }
+        }
         for (const p of particles) p.alpha -= 0.01;
         particles = particles.filter((p) => p.alpha > 0.03);
         for (const s of sparks) s.alpha -= 0.018;
@@ -1106,10 +1139,14 @@
             wordIndex += 1;
             if (wordIndex < LINES.length) {
               wordSub = "morph";
-              assignWordTargets(LINES[wordIndex]);
+              try {
+                assignWordTargets(LINES[wordIndex]);
+              } catch (_) {}
               phaseStart = now;
             } else {
-              assignNebulaTargets();
+              try {
+                assignNebulaTargets();
+              } catch (_) {}
               setPhase("nebula");
             }
           }
