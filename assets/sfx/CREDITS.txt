@@ -1,0 +1,21 @@
+Intro fireworks SFX (CC0 / public domain)
+
+Whistle
+- Derived from SpritePilot “Firework” explosion SFX pack
+  https://spritepilot.com/free-game-assets/sound-effects/explosions
+  License: CC0 (as stated by SpritePilot). Split/normalized to whistle.mp3
+
+Booms / go-offs
+- Rudmer_Rotteveel on Freesound (CC0):
+  - Whistle and Explosion Single_Firework — boom slice → boom-0.mp3
+    https://freesound.org/people/Rudmer_Rotteveel/sounds/336008/
+  - Sharp Explosion 1 → boom-1.mp3
+    https://freesound.org/people/Rudmer_Rotteveel/sounds/336006/
+  - Sharp Explosion 3 → boom-2.mp3
+    https://freesound.org/people/Rudmer_Rotteveel/sounds/336004/
+  - Sharp Explosion 4 → boom-3.mp3
+    https://freesound.org/people/Rudmer_Rotteveel/sounds/336011/
+- SpritePilot “Firework” boom slice → boom-sp.mp3 (CC0)
+
+Attribution appreciated but not required under CC0.
+Synth whistle/boom in intro-fireworks.js remains as runtime fallback.
