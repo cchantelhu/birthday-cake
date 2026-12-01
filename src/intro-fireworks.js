@@ -1,29 +1,30 @@
 /**
- * Birthday intro gate — Sparkle-style fireworks + star-particle pact.
+ * Birthday intro gate — Sparkle-style fireworks + one continuous lead star.
  * Audio: CC0 sample launch whistle → boom (synth fallback). See assets/sfx/CREDITS.txt.
- * Sequence (intro-only; cake stays v3) — all transitions smooth:
- *   1) short fireworks shoot up
- *   2) leftover stars = exact cake diamond sparkle shine (no shake/jitter)
- *   3) stars form each pact line in turn (closing bigger), then formwork-nebula Milky Way
- *   4) spiral keeps turning, arms curl inward; outer stars settle bottom tier→up;
- *      real cake prepped behind gate; reveal after first full frame; controls last
+ * Sequence (intro-only; cake stays v3):
+ *   1) short fireworks; last burst sparks fade; ONE bright spark curves with thin trail
+ *   2) pact lines as REGULAR text, one line at a time; lead star moves beside each
+ *   3) last line fades; same star keeps turning — trail becomes first spiral arm;
+ *      surrounding stars join gradually (galaxy grew from the firework)
+ *   4) real cake prepped during intro; settle destinations = ACTUAL InstancedMesh
+ *      particle seats from that v3 instance (outer arm → widest tier first;
+ *      remaining sweep up; pick up gold + diamond glints; lead settles TOP last)
+ *   5) after settle: already on live gently rotating v3 cake; greeting+controls over
+ *      same view — no frozen hold/timer handoff. If cake slow, galaxy keeps turning.
  * Cake scene stays on birthday-cake-v3 baseline (?v=116 scripts).
  */
 (function () {
   function boot() {
     const FADE_MS = 1400;
     const TOTAL_MS = 5600; // short fireworks show
-    const LINGER_MS = 1100;
-    const WORD_MORPH_MS = 1600;
-    const WORD_HOLD_MS = 1100;
-    const NEBULA_MS = 3200; // form arms, then continuous spiral phase
-    const SPIRAL_CURL_MS = 4200;
-    const SETTLE_DELAY_MS = 900; // keep turning before settle sweep
-    const SETTLE_MS = 6200;
-    // Cap stars so post-fireworks morph + diamond draw never main-thread freezes.
-    const MAX_SKY = 720;
-    // Hard handoff if the star story stalls (keeps #intro-gate from blocking cake gestures).
-    const HANDOFF_WATCHDOG_MS = 70000;
+    const LINE_FADE_MS = 520;
+    const LINE_HOLD_MS = 1600;
+    const LINE_MOVE_MS = 900;
+    const GALAXY_GROW_MS = 5200;
+    const SETTLE_MS = 7200;
+    const MAX_SKY = 680;
+    const MAX_TRAIL = 96;
+    const HANDOFF_WATCHDOG_MS = 120000;
     // Match birthday-cake-v3 particle cake + camera (R3F Canvas).
     const CAKE_LA = 10.2;
     const CAKE_PP = 7.6;
@@ -40,7 +41,7 @@
       SFX_BASE + "boom-sp.mp3",
     ];
 
-    // Pact lines written by star particles (closing bigger).
+    // Pact lines — regular DOM text beside the lead star (closing bigger).
     const LINES = [
       { text: "I made a little pact with the universe.", scale: 1 },
       { text: "It lent me every star in the sky", scale: 1 },
@@ -293,7 +294,17 @@
       "position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 42%, transparent 40%, rgba(4,6,14,0.68) 100%);";
     root.appendChild(veil);
 
-    // No DOM pact text / no "click anywhere" hint — words are written by star particles only.
+    const header = document.createElement("div");
+    header.style.cssText =
+      "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;padding:1.5rem;z-index:5;";
+    const lineEl = document.createElement("p");
+    lineEl.style.cssText =
+      "margin:0;max-width:min(92vw,34rem);text-align:center;font-family:'Playfair Display',Georgia,serif;font-style:italic;font-weight:500;" +
+      "color:rgba(255,245,220,0.94);text-shadow:0 0 28px rgba(255,210,140,0.35),0 2px 18px rgba(0,0,0,0.55);" +
+      "opacity:0;transform:translateY(8px);transition:opacity 0.55s ease,transform 0.55s ease;line-height:1.45;letter-spacing:0.01em;";
+    header.appendChild(lineEl);
+    root.appendChild(header);
+
     const skip = document.createElement("button");
     skip.type = "button";
     skip.textContent = "Skip ›";
@@ -312,32 +323,58 @@
     let alive = true;
     let finished = false;
     let enterArmed = false; // first gesture unlocks audio only
-    let phase = "show"; // show | linger | words | nebula | spiral | leaving
+    // show → words → galaxy → settle → leaving
+    let phase = "show";
     let raf = 0;
     let spawnAcc = 0;
     let rockets = [];
     let particles = [];
     let sparks = [];
-    let skyStars = []; // leftover firework sparkles — sole actors through words → nebula → cake
+    let skyStars = [];
+    let leadStar = null;
+    let trail = []; // thin trail behind the one lead star
     let phaseStart = 0;
     let wordIndex = 0;
-    let wordSub = "morph"; // morph | hold
-    let wordsStarted = false;
-    let midHarvestDone = false;
+    let wordSub = "in"; // in | hold | out
+    let lineShownAt = 0;
+    let settleAssigned = false;
+    let settleStart = 0;
     let handoffWatch = 0;
+    let lastPhaseChangeAt = Date.now();
+    let lastPhaseSeen = phase;
     let cakeScriptsInjected = false;
+    let cakePrepScheduled = false;
     let cakeReady = false;
     let cakeReadyFrames = 0;
     let veilAlpha = 1;
+    let galaxySpin = 0;
+    let galaxyCx = 0;
+    let galaxyCy = 0;
+    let liveTargets = null;
+    let lastGalaxyNow = 0;
+    let lastTargetAttempt = 0;
+    let motionElapsed = 0; // capped seconds for galaxy/settle (survives GL hitches)
+    let galaxyFrames = 0;
+    let settleFrames = 0;
     let variantCursor = 0;
-    const glyphCanvas = document.createElement("canvas");
-    const glyphCtx = glyphCanvas.getContext("2d", { willReadFrequently: true });
-    // Warm fonts during fireworks so word sampling never blocks the phase machine.
-    try {
-      if (document.fonts && document.fonts.load) {
-        document.fonts.load('italic 500 40px "Playfair Display"').catch(() => {});
-      }
-    } catch (_) {}
+    // Lightweight phase probe for empty-cache debugging (no secrets).
+    Object.defineProperty(window, "__introPhase", {
+      configurable: true,
+      get() {
+        return {
+          phase,
+          wordSub,
+          wordIndex,
+          sky: skyStars.length,
+          trail: trail.length,
+          settleAssigned,
+          cakeReady,
+          lead: leadStar
+            ? { x: leadStar.x, y: leadStar.y, r: leadStar.r, settled: leadStar.settled }
+            : null,
+        };
+      },
+    });
 
     function between(a, b) {
       return a + Math.random() * (b - a);
@@ -651,6 +688,7 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
+
     function loadCakeBundle() {
       if (cakeScriptsInjected) return;
       cakeScriptsInjected = true;
@@ -666,11 +704,15 @@
 
     /** Prep real cake behind the gate early; keep HUD hidden until handoff. */
     function prepCakeEarly() {
-      if (cakeScriptsInjected) return;
+      if (cakePrepScheduled || cakeScriptsInjected) return;
+      cakePrepScheduled = true;
       document.documentElement.classList.add("intro-cake-warming");
       document.documentElement.classList.remove("intro-cake-ready");
-      loadCakeBundle();
-      watchCakeReady();
+      // Defer heavy module parse/WebGL so the intro RAF can keep painting words/galaxy.
+      window.setTimeout(() => {
+        loadCakeBundle();
+        watchCakeReady();
+      }, 120);
     }
 
     function watchCakeReady() {
@@ -680,14 +722,13 @@
         const c = document.querySelector("#root canvas");
         if (c && c.width > 8 && c.height > 8) {
           cakeReadyFrames += 1;
-          // Require a couple of painted frames so icing/fruit exist under stars.
           if (cakeReadyFrames >= 3) {
             cakeReady = true;
             return;
           }
         }
         if (performance.now() - start > 45000) {
-          cakeReady = true; // don't block forever
+          cakeReady = true;
           return;
         }
         requestAnimationFrame(poll);
@@ -707,17 +748,145 @@
       return a + (b - a) * t;
     }
 
-    function snapshotFromPositions() {
-      for (const s of skyStars) {
-        s.fromX = s.x;
-        s.fromY = s.y;
-      }
+    function mulMat4Point(m, x, y, z) {
+      const rw = m[3] * x + m[7] * y + m[11] * z + m[15];
+      const inv = rw !== 0 ? 1 / rw : 1;
+      return {
+        x: (m[0] * x + m[4] * y + m[8] * z + m[12]) * inv,
+        y: (m[1] * x + m[5] * y + m[9] * z + m[13]) * inv,
+        z: (m[2] * x + m[6] * y + m[10] * z + m[14]) * inv,
+      };
     }
 
-    /** Stable cake diamond sparkle — exact warm shine, no shake/jitter/twinkle chaos. */
+    function mulMat4Mat4(a, b) {
+      const o = new Float32Array(16);
+      for (let c = 0; c < 4; c++) {
+        for (let r = 0; r < 4; r++) {
+          o[c * 4 + r] =
+            a[0 * 4 + r] * b[c * 4 + 0] +
+            a[1 * 4 + r] * b[c * 4 + 1] +
+            a[2 * 4 + r] * b[c * 4 + 2] +
+            a[3 * 4 + r] * b[c * 4 + 3];
+        }
+      }
+      return o;
+    }
+
+    /** Read ACTUAL particle screen seats from the live v3 InstancedMesh. */
+    function readLiveCakeScreenTargets() {
+      const cakeCanvas = document.querySelector("#root canvas");
+      if (!cakeCanvas) return null;
+      const fiber = cakeCanvas.__r3f;
+      if (!fiber || !fiber.root || typeof fiber.root.getState !== "function") return null;
+      let state;
+      try {
+        state = fiber.root.getState();
+      } catch (_) {
+        return null;
+      }
+      const camera = state.camera;
+      const size = state.size;
+      if (!camera || !size || !size.width || !size.height) return null;
+
+      let mesh = null;
+      let best = 0;
+      try {
+        state.scene.traverse((obj) => {
+          if (obj && obj.isInstancedMesh && obj.count > best) {
+            best = obj.count;
+            mesh = obj;
+          }
+        });
+      } catch (_) {
+        return null;
+      }
+      // Cake particle cloud is GP≈6000; ignore small sparkler/glitter meshes.
+      if (!mesh || best < 1200 || !mesh.instanceMatrix) return null;
+
+      try {
+        camera.updateMatrixWorld(true);
+        mesh.updateMatrixWorld(true);
+      } catch (_) {}
+
+      const invCam = camera.matrixWorldInverse && camera.matrixWorldInverse.elements;
+      const proj = camera.projectionMatrix && camera.projectionMatrix.elements;
+      const worldM = mesh.matrixWorld && mesh.matrixWorld.elements;
+      if (!invCam || !proj || !worldM) return null;
+
+      const viewProj = mulMat4Mat4(proj, invCam);
+      const arr = mesh.instanceMatrix.array;
+      const count = mesh.count | 0;
+      // Keep this cheap — cake warming on software GL can starve the intro RAF.
+      const step = Math.max(4, Math.floor(count / 420));
+      const out = [];
+      const margin = 0.08;
+      const maxPts = 520;
+
+      for (let i = 0; i < count && out.length < maxPts; i += step) {
+        const o = i * 16;
+        const lx = arr[o + 12];
+        const ly = arr[o + 13];
+        const lz = arr[o + 14];
+        const wp = mulMat4Point(worldM, lx, ly, lz);
+        const clip = mulMat4Point(viewProj, wp.x, wp.y, wp.z);
+        if (clip.z < -1.2 || clip.z > 1.2) continue;
+        if (clip.x < -1.25 || clip.x > 1.25 || clip.y < -1.25 || clip.y > 1.25) continue;
+        const sx = (clip.x * 0.5 + 0.5) * W;
+        const sy = (-clip.y * 0.5 + 0.5) * H;
+        if (sx < -W * margin || sx > W * (1 + margin)) continue;
+        if (sy < -H * margin || sy > H * (1 + margin)) continue;
+        out.push({ x: sx, y: sy, wy: wp.y, wx: wp.x, wz: wp.z });
+      }
+      if (out.length < 80) return null;
+      return out;
+    }
+
+    /** Fallback cake seats from known v3 la/pp silhouette if live mesh not ready. */
+    function sampleFallbackCakeTargets() {
+      const pts = [];
+      const tiers = 5;
+      const cx = W * 0.5;
+      const cy = H * 0.58;
+      for (let t = 0; t < tiers; t++) {
+        const k = t / (tiers - 1);
+        // Screen-space cake stack: widest at bottom
+        const R = Math.min(W, H) * (0.28 - k * 0.045);
+        const y = cy - k * Math.min(H * 0.38, 260);
+        const n = 55 + ((1 - k) * 90) | 0;
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * Math.PI * 2 + t * 0.4;
+          const rr = R * (0.72 + (i % 7) * 0.04);
+          pts.push({
+            x: cx + Math.cos(a) * rr,
+            y: y + Math.sin(a) * rr * 0.22,
+            wy: 0.2 + k * 4.5,
+            wx: Math.cos(a) * rr,
+            wz: Math.sin(a) * rr,
+          });
+        }
+      }
+      return pts;
+    }
+
+    function getCakeTargets(forceLive) {
+      const now = performance.now();
+      if (!forceLive && liveTargets && liveTargets.length && now - lastTargetAttempt < 900) {
+        return liveTargets;
+      }
+      lastTargetAttempt = now;
+      try {
+        const live = readLiveCakeScreenTargets();
+        if (live && live.length >= 80) {
+          liveTargets = live;
+          return live;
+        }
+      } catch (_) {}
+      if (liveTargets && liveTargets.length) return liveTargets;
+      return sampleFallbackCakeTargets();
+    }
+
     function makeCakeStyleStar(x, y) {
       const roll = Math.random();
-      // Match v3 cake palette mix: primary / secondary / accent / ice
       let hue = 42;
       let brightness = 74;
       if (roll < 0.48) {
@@ -731,10 +900,8 @@
         brightness = between(78, 86);
       } else {
         hue = between(44, 52);
-        brightness = between(72, 80);
+        brightness = between(86, 96);
       }
-      // Dimmer fraction like cake selective-dim (same style, quieter)
-      const dim = Math.random() < 0.28 ? 0.42 : 1;
       return {
         x,
         y,
@@ -742,682 +909,709 @@
         fromY: y,
         tx: x,
         ty: y,
-        gx: x,
-        gy: y,
-        cx: x,
-        cy: y,
         hue,
-        brightness: brightness * dim,
-        size: between(1.35, 2.35),
-        flare: between(1.6, 3.2), // static diamond cross length
-        alpha: between(0.78, 0.98) * (0.55 + 0.45 * dim),
-        rot: between(-0.2, 0.2), // fixed — never animated
-        branchAng: 0,
-        radius0: 0,
-        tornado: 1,
-        spinPhase: Math.random() * Math.PI * 2,
-        spins: 2.4,
-        cakeDepth: 0,
-        colorT: Math.random(), // 0 core gold → 1 rim blue for nebula
+        brightness,
+        alpha: between(0.55, 0.95),
+        size: between(1.1, 2.4),
+        tw: Math.random() * Math.PI * 2,
+        twSpeed: between(0.8, 1.6),
+        spin: Math.random() * Math.PI * 2,
+        arm: 0,
+        r: 0,
+        a: 0,
+        delay: 0,
+        settled: false,
+        isLead: false,
+        diamond: Math.random() < 0.22,
       };
     }
 
-    function pinSkyStar(src, force) {
-      if (skyStars.length >= MAX_SKY) return false;
-      if (!force && Math.random() > 0.4) return false;
+    function pinSkyStar(src) {
       const s = makeCakeStyleStar(src.x, src.y);
-      if (src.lineWidth) s.size = Math.max(1.2, Math.min(2.6, src.lineWidth * 1.05));
-      s.alpha = Math.max(0.7, Math.min(1, src.alpha || 0.92));
-      skyStars.push(s);
+      s.hue = src.hue != null ? src.hue : s.hue;
+      s.brightness = src.brightness != null ? src.brightness : s.brightness;
+      s.size = Math.max(1.0, (src.size || 2) * 0.55);
+      s.alpha = Math.min(1, (src.alpha != null ? src.alpha : 0.8) * 1.1);
+      return s;
+    }
+
+    function harvestCompanions(forceMore) {
+      const pool = [];
+      for (const p of particles) {
+        if (p.alpha > 0.12 && p.type !== "rocket") pool.push(p);
+      }
+      for (const sp of sparks) {
+        if (sp.alpha > 0.1) pool.push(sp);
+      }
+      pool.sort((a, b) => (b.alpha || 0) - (a.alpha || 0));
+      const want = forceMore ? Math.min(220, pool.length) : Math.min(90, pool.length);
+      for (let i = 0; i < want && skyStars.length < MAX_SKY; i++) {
+        skyStars.push(pinSkyStar(pool[i]));
+      }
+    }
+
+    function birthLeadFromField() {
+      let best = null;
+      let bestScore = -1;
+      const cx = W * 0.5;
+      const cy = H * 0.42;
+      const consider = (p, boost) => {
+        if (!p || p.alpha < 0.15) return;
+        const dx = p.x - cx;
+        const dy = p.y - cy;
+        const dist = Math.hypot(dx, dy);
+        const score = (p.alpha || 0) * 2 + (p.brightness || 70) / 80 + boost - dist / Math.max(W, 1);
+        if (score > bestScore) {
+          bestScore = score;
+          best = p;
+        }
+      };
+      for (const p of particles) consider(p, p.type === "star" || p.type === "diamond" ? 0.4 : 0);
+      for (const sp of sparks) consider(sp, 0.15);
+      if (!best) {
+        leadStar = makeCakeStyleStar(cx, cy);
+      } else {
+        leadStar = pinSkyStar(best);
+      }
+      leadStar.isLead = true;
+      leadStar.size = Math.max(4.2, leadStar.size * 2.4);
+      leadStar.brightness = Math.max(92, leadStar.brightness + 16);
+      leadStar.alpha = 1;
+      leadStar.diamond = true;
+      trail = [{ x: leadStar.x, y: leadStar.y, a: 1 }];
+      // Curve toward first line side
+      leadStar.vx = between(-1.2, -0.4);
+      leadStar.vy = between(-0.6, 0.2);
+    }
+
+    function pushTrail(x, y) {
+      const last = trail[trail.length - 1];
+      if (last && Math.hypot(last.x - x, last.y - y) < 1.2) {
+        last.x = x;
+        last.y = y;
+        last.a = 1;
+        return;
+      }
+      trail.push({ x, y, a: 1 });
+      if (trail.length > MAX_TRAIL) trail.shift();
+      for (let i = 0; i < trail.length; i++) {
+        trail[i].a = (i + 1) / trail.length;
+      }
+    }
+
+    function showLine(i) {
+      const spec = LINES[i];
+      if (!spec) return;
+      const fs = Math.round((i === LINES.length - 1 ? 28 : 22) * (spec.scale || 1) * (W < 480 ? 0.86 : 1));
+      lineEl.style.fontSize = fs + "px";
+      lineEl.textContent = spec.text;
+      lineEl.style.opacity = "1";
+      lineEl.style.transform = "translateY(0)";
+      lineShownAt = performance.now();
+      wordSub = "in";
+    }
+
+    function hideLine() {
+      lineEl.style.opacity = "0";
+      lineEl.style.transform = "translateY(-6px)";
+    }
+
+    function leadBesideLine(i, u) {
+      if (!leadStar) return;
+      const side = i % 2 === 0 ? 1 : -1;
+      const tx = W * 0.5 + side * Math.min(W * 0.38, 210);
+      const ty = H * 0.5 + (i - 1.5) * 10;
+      const t = easeInOut(Math.min(1, Math.max(0, u)));
+      leadStar.x = lerp(leadStar.fromX, tx, t);
+      leadStar.y = lerp(leadStar.fromY, ty, t);
+      pushTrail(leadStar.x, leadStar.y);
+    }
+
+    function snapshotLead() {
+      if (!leadStar) return;
+      leadStar.fromX = leadStar.x;
+      leadStar.fromY = leadStar.y;
+    }
+
+    function seedGalaxyFromTrail() {
+      galaxyCx = leadStar ? leadStar.x : W * 0.5;
+      galaxyCy = leadStar ? leadStar.y : H * 0.42;
+      galaxySpin = 0;
+      lastGalaxyNow = performance.now();
+      // Trail becomes first spiral arm seeds (resample onto a smooth curve, drop zig-zag word path)
+      const armSeeds = [];
+      const trailCopy = trail.slice();
+      trail = leadStar ? [{ x: leadStar.x, y: leadStar.y, a: 1 }] : [];
+      for (let i = 0; i < trailCopy.length; i++) {
+        const t = trailCopy[i];
+        const s = makeCakeStyleStar(t.x, t.y);
+        s.arm = 0;
+        const dx = t.x - galaxyCx;
+        const dy = t.y - galaxyCy;
+        s.r = Math.max(8, Math.hypot(dx, dy));
+        s.a = Math.atan2(dy, dx);
+        s.alpha = Math.min(1, 0.55 + t.a * 0.45);
+        s.size = between(1.6, 2.8);
+        s.join = 0;
+        armSeeds.push(s);
+      }
+      // Dense first arm along the trail curve (galaxy grew from firework trail)
+      const trailN = Math.max(trail.length, 2);
+      for (let i = 0; i < 90; i++) {
+        const t = trail[Math.min(trail.length - 1, ((i / 90) * trailN) | 0)] || {
+          x: galaxyCx,
+          y: galaxyCy,
+        };
+        const s = makeCakeStyleStar(
+          t.x + between(-6, 6),
+          t.y + between(-6, 6)
+        );
+        s.arm = 0;
+        s.r = Math.max(12, Math.hypot(s.x - galaxyCx, s.y - galaxyCy));
+        s.a = Math.atan2(s.y - galaxyCy, s.x - galaxyCx);
+        s.join = (i / 90) * 0.2;
+        s.alpha = 0.15;
+        armSeeds.push(s);
+      }
+      // Surrounding leftover sparks join gradually
+      harvestCompanions(true);
+      // Procedural companions so galaxy is visible even if fireworks already faded
+      const BRANCHES = 4;
+      const need = Math.max(0, 360 - skyStars.length - armSeeds.length);
+      for (let i = 0; i < need; i++) {
+        const arm = 1 + (i % (BRANCHES - 1));
+        const u = i / Math.max(1, need - 1);
+        const r = lerp(36, Math.min(W, H) * 0.46, Math.pow(u, 0.8));
+        const a = (arm / BRANCHES) * Math.PI * 2 + u * 5.5 + between(-0.1, 0.1);
+        const s = makeCakeStyleStar(
+          galaxyCx + Math.cos(a) * r * 0.2,
+          galaxyCy + Math.sin(a) * r * 0.12
+        );
+        s.arm = arm;
+        s.r = r;
+        s.a = a;
+        s.join = 0.08 + u * 0.7;
+        s.fromX = s.x;
+        s.fromY = s.y;
+        s.alpha = 0.12;
+        s.size = between(1.4, 2.6);
+        skyStars.push(s);
+      }
+      const joined = armSeeds.concat(skyStars);
+      skyStars = joined.slice(0, MAX_SKY);
+      for (let i = 0; i < skyStars.length; i++) {
+        const s = skyStars[i];
+        if (s.arm === 0 && s.r > 0 && s.join != null) continue;
+        if (s.arm === 0 && s.r > 0) {
+          s.join = 0;
+          continue;
+        }
+        const arm = s.arm > 0 ? s.arm : 1 + (i % (BRANCHES - 1));
+        const u = i / Math.max(1, skyStars.length - 1);
+        s.arm = arm;
+        if (!(s.r > 0)) s.r = lerp(40, Math.min(W, H) * 0.42, Math.pow(u, 0.85));
+        if (!(s.a > 0 || s.a === 0)) s.a = (arm / BRANCHES) * Math.PI * 2 + u * 5.2;
+        if (s.join == null) s.join = 0.15 + u * 0.85;
+        s.fromX = s.x;
+        s.fromY = s.y;
+        if (s.alpha < 0.08) s.alpha = 0.05;
+      }
+      if (leadStar) {
+        leadStar.arm = 0;
+        leadStar.r = Math.max(36, Math.hypot(leadStar.x - galaxyCx, leadStar.y - galaxyCy));
+        leadStar.a = Math.atan2(leadStar.y - galaxyCy, leadStar.x - galaxyCx);
+        leadStar.join = 0;
+        leadStar.size = Math.max(leadStar.size, 4.6);
+      }
+      // Fade firework field — galaxy grew from it
+      for (const p of particles) p.alpha *= 0.15;
+      for (const sp of sparks) sp.alpha *= 0.1;
+      particles.length = 0;
+      sparks.length = 0;
+    }
+
+    function updateGalaxy(elapsed, now) {
+      const grow = Math.min(1, elapsed / GALAXY_GROW_MS);
+      // Time-based spin so low FPS (cake warming) still turns the galaxy
+      const tnow = now || performance.now();
+      const dt = lastGalaxyNow ? Math.min(0.08, (tnow - lastGalaxyNow) / 1000) : 0.016;
+      lastGalaxyNow = tnow;
+      galaxySpin += dt * 0.55;
+      const POW = 0.72;
+      if (leadStar) {
+        leadStar.a += dt * 0.85;
+        leadStar.r = Math.max(22, leadStar.r * (1 - dt * 0.04));
+        leadStar.x = galaxyCx + Math.cos(leadStar.a + galaxySpin) * leadStar.r;
+        leadStar.y = galaxyCy + Math.sin(leadStar.a + galaxySpin) * leadStar.r * 0.62;
+        pushTrail(leadStar.x, leadStar.y);
+      }
+      for (const s of skyStars) {
+        const j = s.join != null ? s.join : 0;
+        if (grow < j) {
+          s.alpha = Math.max(0.02, s.alpha * 0.98);
+          continue;
+        }
+        const local = Math.min(1, (grow - j) / 0.28);
+        s.a += dt * (0.45 + s.arm * 0.08);
+        const rr = s.r * Math.pow(0.92 + 0.08 * local, POW);
+        const ang = s.a + galaxySpin * (1 + s.arm * 0.04);
+        const tx = galaxyCx + Math.cos(ang) * rr;
+        const ty = galaxyCy + Math.sin(ang) * rr * 0.62;
+        if (local < 1) {
+          s.x = lerp(s.fromX != null ? s.fromX : s.x, tx, easeOutCubic(local));
+          s.y = lerp(s.fromY != null ? s.fromY : s.y, ty, easeOutCubic(local));
+        } else {
+          s.x = tx;
+          s.y = ty;
+        }
+        s.alpha = Math.min(1, 0.45 + local * 0.55);
+        s.tw += dt * 2.2 * (s.twSpeed || 1);
+      }
+      // Soften night veil so live cake can show through while galaxy turns
+      veilAlpha = Math.max(0.2, 1 - grow * 0.6);
+      veil.style.opacity = String(veilAlpha);
+      if (grow > 0.3) root.style.background = "transparent";
+    }
+
+    function warmLiveTargetsAsync() {
+      if (!cakeReady || liveTargets) return;
+      if (performance.now() - lastTargetAttempt < 1500) return;
+      lastTargetAttempt = performance.now();
+      // Off the intro RAF so a slow InstancedMesh walk can't freeze the galaxy.
+      window.setTimeout(() => {
+        try {
+          getCakeTargets(true);
+        } catch (_) {}
+      }, 0);
+    }
+
+    let settleUsedFallback = false;
+
+    function assignSettleTargets(opts) {
+      const keepProgress = !!(opts && opts.keepProgress);
+      // Prefer already-cached live seats; otherwise silhouette — never block RAF
+      // on a fresh heavy mesh walk at the settle boundary.
+      const haveLive = liveTargets && liveTargets.length >= 80;
+      let targets = haveLive ? liveTargets : sampleFallbackCakeTargets();
+      if (!targets || targets.length < 40) targets = sampleFallbackCakeTargets();
+      if (!targets || targets.length < 40) return false;
+      if (!haveLive) warmLiveTargetsAsync();
+      // Widest (lowest) tier first, then sweep up; lead takes TOP last glint.
+      const sorted = targets.slice().sort((a, b) => a.wy - b.wy || a.x - b.x);
+      const top = targets.reduce((p, c) => (c.wy > p.wy ? c : p), targets[0]);
+      const seats = sorted.filter((t) => t !== top);
+      // Prefer outer arm stars first for widest tier
+      const actors = skyStars.slice().sort((a, b) => {
+        return (b.r || 0) - (a.r || 0) || (a.arm || 0) - (b.arm || 0);
+      });
+      const n = Math.min(actors.length, seats.length);
+      for (let i = 0; i < n; i++) {
+        const s = actors[i];
+        const seat = seats[i];
+        // On live retarget mid-settle, retarget from current position so motion stays continuous.
+        s.fromX = s.x;
+        s.fromY = s.y;
+        s.tx = seat.x;
+        s.ty = seat.y;
+        if (!keepProgress) {
+          s.delay = (i / Math.max(1, n - 1)) * 0.72;
+          s.settled = false;
+        }
+        // Gold + diamond glints pick up cake warmth
+        if (i % 5 === 0) {
+          s.diamond = true;
+          s.brightness = Math.max(s.brightness, 86);
+        } else if (i % 3 === 0) {
+          s.hue = between(40, 48);
+          s.brightness = Math.max(s.brightness, 78);
+        }
+      }
+      if (leadStar) {
+        leadStar.fromX = leadStar.x;
+        leadStar.fromY = leadStar.y;
+        leadStar.tx = top.x;
+        leadStar.ty = top.y;
+        if (!keepProgress) {
+          // Start late enough to read as “last glint”, early enough to actually arrive
+          leadStar.delay = 0.58;
+          leadStar.settled = false;
+        }
+        leadStar.diamond = true;
+        leadStar.brightness = 96;
+      }
+      settleUsedFallback = !haveLive;
+      settleAssigned = true;
+      if (!keepProgress) {
+        settleStart = performance.now();
+        motionElapsed = 0;
+      }
       return true;
     }
 
-    function harvestSkyFromField(forceMore) {
-      const keep = [];
-      for (const p of particles) {
-        if (p.alpha > 0.1 && pinSkyStar(p, forceMore || Math.random() < 0.6)) {
-          /* harvested */
-        } else if (p.alpha > 0.03) {
-          keep.push(p);
+    function updateSettle(now) {
+      lastGalaxyNow = now;
+      settleFrames += 1;
+      const wallBase = settleAssigned ? settleStart : phaseStart;
+      const wall = Math.max(0, (now - wallBase) / 1000);
+      const prev = motionElapsed;
+      {
+        const behind = wall - motionElapsed;
+        const step = behind > 2.5 ? 0.45 : 0.18;
+        motionElapsed = Math.min(wall, motionElapsed + step);
+      }
+      const dt = Math.max(0.016, motionElapsed - prev);
+
+      // Keep galaxy turning until seats exist / during early settle
+      if (!settleAssigned) {
+        updateGalaxy(motionElapsed * 1000, now);
+        assignSettleTargets();
+        if (!settleAssigned && motionElapsed > 2) {
+          liveTargets = sampleFallbackCakeTargets();
+          assignSettleTargets();
+        }
+        if (!settleAssigned && (motionElapsed > 5 || settleFrames > 30)) {
+          finishHandoff("settle-unassigned");
+        }
+        return;
+      }
+      const elapsed = motionElapsed * 1000;
+      const uAll = Math.min(1, elapsed / SETTLE_MS);
+      // If we started on silhouette seats, snap destinations to live mesh once ready (early only).
+      if (settleUsedFallback && uAll < 0.28 && cakeReady) {
+        warmLiveTargetsAsync();
+        if (liveTargets && liveTargets.length >= 80) {
+          assignSettleTargets({ keepProgress: true });
         }
       }
-      particles = keep;
-      const keepSparks = [];
-      for (const s of sparks) {
-        if (s.alpha > 0.12 && pinSkyStar(s, forceMore || Math.random() < 0.45)) {
-          /* harvested */
-        } else if (s.alpha > 0.03) {
-          keepSparks.push(s);
-        }
-      }
-      sparks = keepSparks;
-      if (forceMore) {
-        const want = Math.min(MAX_SKY, W < 720 ? 420 : 640);
-        // Cap how many we invent in one call to avoid a one-frame hitch after fireworks.
-        let budget = 180;
-        while (skyStars.length < want && budget-- > 0) {
-          skyStars.push(makeCakeStyleStar(between(0, W), between(0, H)));
-        }
-      }
-    }
+      // Soft continue spin while early stars peel off
+      if (uAll < 0.45) galaxySpin += dt * 0.28;
 
-    /** Sample glyph pixels so stars can write a line of text. */
-    function sampleTextPoints(text, scale) {
-      const base = Math.min(W, H);
-      const fontPx = Math.round(base * 0.042 * (scale || 1));
-      const pad = Math.ceil(fontPx * 0.35);
-      // Keep glyph bitmap modest — full-bleed 2k getImageData was freezing the tab.
-      glyphCanvas.width = Math.max(64, Math.min(1100, Math.floor(W * 0.88)));
-      glyphCanvas.height = Math.max(48, Math.floor(fontPx * 2.2));
-      glyphCtx.clearRect(0, 0, glyphCanvas.width, glyphCanvas.height);
-      glyphCtx.fillStyle = "#fff";
-      glyphCtx.strokeStyle = "#fff";
-      glyphCtx.textAlign = "center";
-      glyphCtx.textBaseline = "middle";
-      glyphCtx.font = `italic 500 ${fontPx}px "Playfair Display","Noto Serif SC",serif`;
-      let fs = fontPx;
-      while (fs > 12 && glyphCtx.measureText(text).width > glyphCanvas.width - pad * 2) {
-        fs -= 1;
-        glyphCtx.font = `italic 500 ${fs}px "Playfair Display","Noto Serif SC",serif`;
-      }
-      glyphCtx.lineWidth = Math.max(1.8, fs * 0.055);
-      glyphCtx.lineJoin = "round";
-      glyphCtx.strokeText(text, glyphCanvas.width / 2, glyphCanvas.height / 2);
-      glyphCtx.fillText(text, glyphCanvas.width / 2, glyphCanvas.height / 2);
-      const { data, width, height } = glyphCtx.getImageData(0, 0, glyphCanvas.width, glyphCanvas.height);
-      const hits = [];
-      const step = Math.max(3, Math.round(fs / 12));
-      for (let y = 0; y < height; y += step) {
-        for (let x = 0; x < width; x += step) {
-          if (data[(y * width + x) * 4 + 3] > 160) hits.push({ x, y });
-        }
-      }
-      for (let i = hits.length - 1; i > 0; i--) {
-        const j = (Math.random() * (i + 1)) | 0;
-        const tmp = hits[i];
-        hits[i] = hits[j];
-        hits[j] = tmp;
-      }
-      const ox = (W - glyphCanvas.width) / 2;
-      const oy = H * 0.42 - glyphCanvas.height / 2;
-      const pts = [];
-      const n = skyStars.length;
-      if (!hits.length) {
-        for (let i = 0; i < n; i++) pts.push({ x: W * 0.5, y: H * 0.42 });
-        return pts;
-      }
-      for (let i = 0; i < n; i++) {
-        const h = hits[i % hits.length];
-        pts.push({
-          x: ox + h.x + between(-0.35, 0.35),
-          y: oy + h.y + between(-0.35, 0.35),
-        });
-      }
-      return pts;
-    }
-
-    function assignWordTargets(lineSpec) {
-      snapshotFromPositions();
-      const pts = sampleTextPoints(lineSpec.text, lineSpec.scale);
-      // Index-order assign (O(n)) — avoid per-line O(n log n) sort hitch on weak devices.
-      for (let i = 0; i < skyStars.length; i++) {
-        const s = skyStars[i];
-        const p = pts[i % pts.length];
-        s.tx = p.x;
-        s.ty = p.y;
-        s.alpha = Math.min(1, Math.max(0.8, s.alpha));
-      }
-    }
-
-    /**
-     * formwork-nebula spiral (MIT: shellcat-com/formwork-nebula):
-     * BRANCHES=4, SPIN=0.9, RND=0.42, POW=2.6, radius^1.4, core→rim #ffd9a0→#5a6cff
-     */
-    function assignNebulaTargets() {
-      snapshotFromPositions();
-      // Exact formwork-nebula constants (shellcat-com/formwork-nebula, MIT)
-      const BRANCHES = 4;
-      const SPIN = 1.05; // slightly tighter coils so arms read in 2D
-      const RND = 0.28; // less scatter than stock 0.42 → clearer arm ridges
-      const POW = 2.6;
-      const R = Math.min(W, H) * 0.5;
-      const cx = W * 0.5;
-      const cy = H * 0.48;
-      // Mostly face-on so the 4 spiral arms stay readable in 2D
-      const tilt = 0.82;
-      for (let i = 0; i < skyStars.length; i++) {
-        const s = skyStars[i];
-        const radius = Math.pow(Math.random(), 1.4) * R;
-        const branch = ((i % BRANCHES) / BRANCHES) * Math.PI * 2;
-        const spin = radius * SPIN;
-        const rx = Math.pow(Math.random(), POW) * (Math.random() < 0.5 ? 1 : -1) * RND * radius;
-        const ry = Math.pow(Math.random(), POW) * (Math.random() < 0.5 ? 1 : -1) * RND * radius * 0.35;
-        const rz = Math.pow(Math.random(), POW) * (Math.random() < 0.5 ? 1 : -1) * RND * radius;
-        const ang0 = branch + spin;
-        s.branchAng = ang0;
-        s.radius0 = radius;
-        s.rx = rx;
-        s.ry = ry;
-        s.rz = rz;
-        s.tornado = 1;
-        s.colorT = radius / R;
-        s.gx = cx + Math.cos(ang0) * radius + rx;
-        s.gy = cy + (Math.sin(ang0) * radius + rz) * tilt + ry * 10;
-        s.tx = s.gx;
-        s.ty = s.gy;
-        // Core #ffd9a0 → rim #5a6cff
-        s.hue = lerp(38, 232, s.colorT);
-        s.brightness = lerp(74, 66, s.colorT);
-      }
-    }
-
-    /**
-     * Project a world point with the v3 cake camera (pos/fov/target) into CSS pixels.
-     * Adapts to desktop + phone via current W/H aspect.
-     */
-    function projectCakeCam(wx, wy, wz) {
-      const eye = CAKE_CAM;
-      let fx = eye.tx - eye.x;
-      let fy = eye.ty - eye.y;
-      let fz = eye.tz - eye.z;
-      const fl = Math.hypot(fx, fy, fz) || 1;
-      fx /= fl;
-      fy /= fl;
-      fz /= fl;
-      // right = forward × worldUp
-      let rx = fy * 0 - fz * 1;
-      let ry = fz * 0 - fx * 0;
-      let rz = fx * 1 - fy * 0;
-      const rl = Math.hypot(rx, ry, rz) || 1;
-      rx /= rl;
-      ry /= rl;
-      rz /= rl;
-      // up = right × forward
-      const ux = ry * fz - rz * fy;
-      const uy = rz * fx - rx * fz;
-      const uz = rx * fy - ry * fx;
-
-      const dx = wx - eye.x;
-      const dy = wy - eye.y;
-      const dz = wz - eye.z;
-      const depth = dx * fx + dy * fy + dz * fz;
-      if (depth <= 0.05) {
-        return { x: W * 0.5, y: H * 0.7, depth };
-      }
-      const vx = dx * rx + dy * ry + dz * rz;
-      const vy = dx * ux + dy * uy + dz * uz;
-      const aspect = Math.max(0.5, W / Math.max(1, H));
-      const f = 1 / Math.tan(((eye.fov * Math.PI) / 180) / 2);
-      const ndcX = ((vx / depth) * f) / aspect;
-      const ndcY = (vy / depth) * f;
-      return {
-        x: (ndcX * 0.5 + 0.5) * W,
-        y: (-ndcY * 0.5 + 0.5) * H,
-        depth,
-      };
-    }
-
-    const CAKE_BANDS = [
-      { t0: 0.0, t1: 0.28, r: 1.05 }, // bottom tier
-      { t0: 0.28, t1: 0.52, r: 0.82 },
-      { t0: 0.52, t1: 0.74, r: 0.62 },
-      { t0: 0.74, t1: 0.88, r: 0.32 },
-      { t0: 0.88, t1: 1.0, r: 0.17 }, // top sparkler
-    ];
-
-    /** Sample one on-screen cake particle using v3 la/pp + group Y rot + real camera. */
-    function sampleCakePointForTier(tierIdx) {
-      const band = CAKE_BANDS[Math.max(0, Math.min(CAKE_BANDS.length - 1, tierIdx | 0))];
-      const t = lerp(band.t0, band.t1, Math.random());
-      const F = t * CAKE_LA - CAKE_LA / 2;
-      const shell = Math.random() < 0.8;
-      const X = CAKE_PP * band.r * (shell ? 0.9 + 0.1 * Math.random() : Math.sqrt(Math.random()) * 0.75);
-      const te = Math.random() * Math.PI * 2;
-      const lx = Math.cos(te) * X;
-      const ly = F;
-      const lz = Math.sin(te) * X;
-      // Cake group rotation [0, -PI/4, 0]
-      const cy = Math.cos(CAKE_GROUP_Y);
-      const sy = Math.sin(CAKE_GROUP_Y);
-      const wx = lx * cy - lz * sy;
-      const wy = ly;
-      const wz = lx * sy + lz * cy;
-      const p = projectCakeCam(wx, wy, wz);
-      return { cx: p.x, cy: p.y, depth: p.depth, tier: tierIdx };
-    }
-
-    function assignCakeTargets() {
-      snapshotFromPositions();
-      // Outer galaxy stars (large radius0) → bottom tier first; inner → upper tiers.
-      const order = skyStars
-        .map((s, i) => ({ s, i, r: s.radius0 || 0 }))
-        .sort((a, b) => b.r - a.r);
-      const n = order.length || 1;
-      for (let k = 0; k < order.length; k++) {
-        const s = order[k].s;
-        const tierIdx = Math.min(CAKE_BANDS.length - 1, Math.floor((k / n) * CAKE_BANDS.length));
-        const p = sampleCakePointForTier(tierIdx);
-        s.cx = p.cx;
-        s.cy = p.cy;
-        s.tx = p.cx;
-        s.ty = p.cy;
-        s.cakeDepth = p.depth;
-        s.tierIdx = tierIdx;
-        s.spins = between(1.6, 3.2);
-        s.spinPhase = Math.random() * Math.PI * 2;
-        s.gx = s.x;
-        s.gy = s.y;
-        s.baseSize = s.size || 1.6;
-        // Bottom tier settles first; a few keep moving until the end.
-        s.settleDelay = tierIdx * 0.13 + Math.random() * 0.06;
-        if (Math.random() < 0.09) s.settleDelay = 0.62 + Math.random() * 0.32;
-        const roll = Math.random();
-        if (roll < 0.5) {
-          s.hue = between(40, 46);
-          s.brightness = between(70, 78);
-        } else if (roll < 0.75) {
-          s.hue = between(36, 44);
-          s.brightness = between(66, 74);
-        } else {
-          s.hue = between(42, 50);
-          s.brightness = between(76, 84);
-        }
-        if (Math.random() < 0.28) s.brightness *= 0.42;
-      }
-    }
-
-    function updateLerpMorph(u) {
-      const e = easeInOut(Math.min(1, u));
-      for (const s of skyStars) {
+      const apply = (s) => {
+        const local = Math.min(1, Math.max(0, (uAll - s.delay) / Math.max(0.12, 1 - s.delay)));
+        const e = easeInOut(local);
         s.x = lerp(s.fromX, s.tx, e);
         s.y = lerp(s.fromY, s.ty, e);
-        s.alpha = Math.min(1, 0.78 + e * 0.2);
-      }
-    }
-
-    function updateNebula(u) {
-      const e = easeInOut(Math.min(1, u));
-      const cx = W * 0.5;
-      const cy = H * 0.48;
-      const tilt = 0.82;
-      const spinExtra = e * 4.2;
+        if (local > 0.92) {
+          s.settled = true;
+          s.diamond = s.diamond || Math.random() < 0.15;
+        }
+        s.tw += dt * 2.5 * (s.twSpeed || 1);
+      };
       for (const s of skyStars) {
-        const ang = s.branchAng + spinExtra;
-        const r = s.radius0;
-        const x3 = Math.cos(ang) * r + (s.rx || 0);
-        const z3 = Math.sin(ang) * r + (s.rz || 0);
-        const y3 = s.ry || 0;
-        const tx = cx + x3;
-        const ty = cy + z3 * tilt + y3 * 10;
-        s.x = lerp(s.fromX, tx, e);
-        s.y = lerp(s.fromY, ty, e);
-        s.gx = tx;
-        s.gy = ty;
-        s.alpha = Math.min(1, 0.75 + e * 0.22);
+        if (s.tx == null) {
+          // Unassigned companions drift with fading galaxy
+          s.a += dt * 0.35;
+          s.r *= 1 - dt * 0.15;
+          s.x = galaxyCx + Math.cos(s.a + galaxySpin) * s.r;
+          s.y = galaxyCy + Math.sin(s.a + galaxySpin) * s.r * 0.62;
+          s.alpha *= 1 - dt * 0.8;
+          continue;
+        }
+        apply(s);
+      }
+      if (leadStar && leadStar.tx != null) {
+        apply(leadStar);
+        pushTrail(leadStar.x, leadStar.y);
+        // Trail fades as lead settles
+        for (const t of trail) t.a *= 1 - dt * 1.2;
+      }
+
+      veilAlpha = Math.max(0, 0.35 * (1 - uAll));
+      veil.style.opacity = String(veilAlpha);
+      root.style.background = "transparent";
+
+      const settledN = skyStars.filter((s) => s.settled).length;
+      const need = Math.max(1, Math.min(40, (skyStars.length * 0.3) | 0));
+      const leadDone = !leadStar || leadStar.settled;
+      const enough = skyStars.length === 0 || settledN >= need || uAll > 0.96;
+      const minShow = SETTLE_MS * 0.78;
+      // Prefer waiting until the lead star actually seats on the top glint.
+      if (elapsed >= minShow && settleFrames >= 12 && leadDone && enough && cakeReady) {
+        finishHandoff("settle-done");
+      } else if (
+        cakeReady &&
+        leadDone &&
+        (elapsed > SETTLE_MS + 1800 || (wall * 1000 > SETTLE_MS + 3500 && settleFrames >= 8))
+      ) {
+        finishHandoff("settle-done");
+      } else if (
+        cakeReady &&
+        (elapsed > SETTLE_MS + 4500 || (wall * 1000 > SETTLE_MS + 7000 && settleFrames >= 10))
+      ) {
+        // Hard overtime — don’t leave the gate up forever on stuck lead
+        finishHandoff("settle-done");
       }
     }
 
-    /**
-     * Continuous galaxy→cake: keep turning, curl arms inward, then settle
-     * bottom-tier-first onto real on-screen cake seats. Never freezes if cake is slow.
-     */
-    function updateSpiral(elapsed) {
-      const cx = W * 0.5;
-      const cy = H * 0.48;
-      const tilt = 0.82;
-      const spin = elapsed * 0.00055;
-      const curl = easeInOut(Math.min(1, elapsed / SPIRAL_CURL_MS));
-      const settleU = Math.max(0, (elapsed - SETTLE_DELAY_MS) / SETTLE_MS);
-      let settled = 0;
-
-      for (const s of skyStars) {
-        const ang = (s.branchAng || 0) + spin * (0.85 + (s.tornado || 1) * 0.25);
-        const r = (s.radius0 || 40) * (1 - curl * 0.62);
-        const gx = cx + Math.cos(ang) * r + (s.rx || 0) * (1 - curl * 0.5);
-        const gy = cy + (Math.sin(ang) * r + (s.rz || 0)) * tilt + (s.ry || 0) * 8;
-
-        const delay = s.settleDelay != null ? s.settleDelay : 0;
-        const local = Math.max(0, Math.min(1, (settleU - delay) / Math.max(0.2, 1 - delay * 0.55)));
-        const se = easeInOut(local);
-
-        const orbit = Math.hypot(gx - s.cx, gy - s.cy) * (1 - se) * 0.9;
-        const sang = (s.spinPhase || 0) + se * Math.PI * 2 * (s.spins || 2.2);
-        const sx = s.cx + Math.cos(sang) * orbit * 0.45;
-        const sy = s.cy + Math.sin(sang) * orbit * 0.22;
-        const tx = lerp(sx, s.cx, se);
-        const ty = lerp(sy, s.cy, se);
-
-        // Continuous path: galaxy seat → spiraling approach → cake seat (no jump).
-        s.x = lerp(gx, tx, se);
-        s.y = lerp(gy, ty, se);
-        s.gx = gx;
-        s.gy = gy;
-
-        const base = s.baseSize || s.size || 1.6;
-        s.size = lerp(base, base * 0.55, se);
-        // Fade settled stars so real icing/fruit shows through underneath.
-        s.alpha = lerp(0.92, 0.02, se * se);
-        if (se > 0.92) settled += 1;
-      }
-
-      // Punch through the dark veil as stars settle (cake is already painting behind).
-      const reveal = Math.min(1, settleU * 1.05);
-      veilAlpha = lerp(1, 0.08, easeInOut(reveal));
-      if (reveal > 0.12) root.style.background = "transparent";
-
-      const allSettled = settled >= skyStars.length * 0.9;
-      // Success path: cake has a full frame AND stars mostly home.
-      // If cake is slow, keep the galaxy gently turning (curl capped) until ready.
-      if (cakeReady && (allSettled || settleU >= 1.05)) {
-        finishHandoff();
-      } else if (settleU >= 1.35 && cakeReady) {
-        finishHandoff();
-      }
-    }
-
-    /**
-     * Cake diamond sparkle shine: diamond body + static cross flare + bright core.
-     * No position shake, no blink strobe, no rotating twinkle chaos.
-     */
     function drawSparklePoint(s) {
-      const a = s.alpha != null ? s.alpha : 0.9;
-      const size = s.size || 1.6;
-      const bright = s.brightness != null ? s.brightness : 74;
+      if (!s) return;
+      if (!Number.isFinite(s.x) || !Number.isFinite(s.y)) return;
+      const tw = 0.78 + Math.sin(s.tw || 0) * 0.16;
+      const a = (s.alpha != null ? s.alpha : 1) * tw;
+      if (a < 0.04) return;
+      const size = (s.size || 1.8) * (s.isLead ? 1.8 : 1.25) * SCALE;
       const hue = s.hue != null ? s.hue : 42;
-      const x = s.x;
-      const y = s.y;
-
-      // Soft warm bloom (stable — no blink)
-      ctx.beginPath();
-      ctx.arc(x, y, size * 0.95, 0, Math.PI * 2);
-      ctx.fillStyle = `hsla(${hue},90%,${Math.min(bright + 4, 82)}%,${a * 0.18})`;
-      ctx.fill();
-
-      // Diamond facet — cake gold, not white wash
+      const br = s.brightness != null ? s.brightness : 82;
       ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(s.rot || 0);
-      drawDiamond(0, 0, size);
-      ctx.fillStyle = `hsla(${hue},100%,${bright}%,${a})`;
-      ctx.fill();
+      ctx.translate(s.x, s.y);
+      if (s.isLead) {
+        // Warm gold bloom + bright diamond core (avoid grey translucent disc)
+        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, size * 2.4);
+        g.addColorStop(0, `hsla(${hue}, 95%, 96%, ${a})`);
+        g.addColorStop(0.35, `hsla(${hue}, 90%, 78%, ${a * 0.55})`);
+        g.addColorStop(1, `hsla(${hue}, 85%, 60%, 0)`);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, size * 2.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = a;
+        ctx.fillStyle = `hsla(${hue}, 95%, 96%, 1)`;
+        drawDiamond(0, 0, size * 1.35);
+        ctx.fill();
+        ctx.globalAlpha = Math.min(1, a * 1.05);
+        ctx.fillStyle = "#fffef8";
+        drawDiamond(0, 0, size * 0.55);
+        ctx.fill();
+      } else if (s.diamond) {
+        ctx.globalAlpha = a;
+        ctx.fillStyle = `hsla(${hue}, 90%, ${Math.min(96, br + 8)}%, 1)`;
+        drawDiamond(0, 0, size * 1.1);
+        ctx.fill();
+      } else {
+        // Simple discs — reliable + visible as the galaxy fills in
+        ctx.globalAlpha = a;
+        ctx.fillStyle = `hsla(${hue}, 88%, ${br}%, 1)`;
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(1.2, size * 0.7), 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
+    }
 
-      // Specular cross flare (cake diamond glitter family) — fixed length, no flicker
-      const fl = size * (s.flare || 2.2);
-      ctx.strokeStyle = `hsla(${hue},85%,${Math.min(bright + 12, 88)}%,${a * 0.5})`;
-      ctx.lineWidth = Math.max(0.55, size * 0.16);
-      ctx.beginPath();
-      ctx.moveTo(x - fl, y);
-      ctx.lineTo(x + fl, y);
-      ctx.moveTo(x, y - fl * 0.8);
-      ctx.lineTo(x, y + fl * 0.8);
-      ctx.stroke();
-
-      // Warm core (keep gold — avoid icy white)
-      ctx.beginPath();
-      ctx.arc(x, y, size * 0.22, 0, Math.PI * 2);
-      ctx.fillStyle = `hsla(${hue},55%,90%,${a * 0.7})`;
-      ctx.fill();
+    function drawTrail() {
+      if (trail.length < 2) return;
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (let i = 1; i < trail.length; i++) {
+        const a = trail[i - 1];
+        const b = trail[i];
+        const alpha = Math.min(a.a, b.a) * 0.55;
+        if (alpha < 0.02) continue;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.strokeStyle = `rgba(255, 230, 170, ${alpha})`;
+        ctx.lineWidth = 1.1 + (i / trail.length) * 1.4;
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     function revealControls() {
       document.documentElement.classList.remove("intro-cake-warming");
       document.documentElement.classList.add("intro-cake-ready");
-      // Soft-fade island accents / HUD after class flip
       window.setTimeout(() => {
-        document.querySelectorAll(".island-accent").forEach((el) => {
-          el.style.transition = "opacity 1.15s ease";
-          el.style.opacity = "";
-          el.style.visibility = "";
-        });
-      }, 40);
+        document.documentElement.classList.remove("intro-cake-ready");
+        const st = document.getElementById("intro-handoff-style");
+        if (st) st.remove();
+      }, 1600);
     }
 
-    /** Final gate teardown after cake has painted and stars settled (or skip/watchdog). */
-    function finishHandoff() {
-      if (finished) return;
-      finished = true;
-      phase = "leaving";
-      alive = false;
-      if (raf) cancelAnimationFrame(raf);
-      if (handoffWatch) {
-        window.clearTimeout(handoffWatch);
-        handoffWatch = 0;
-      }
-      root.style.pointerEvents = "none";
-      root.style.background = "transparent";
+    function finishHandoff(reason) {
+      if (finished || phase === "leaving") return;
       try {
-        root.style.cursor = "default";
+        window.__introHandoffReason = reason || phase || "unknown";
       } catch (_) {}
-      // Ensure cake is loading even on skip/watchdog paths.
-      prepCakeEarly();
-
-      const t0 = performance.now();
-      const fadeOut = (now) => {
-        const u = Math.min(1, (now - t0) / 950);
-        veilAlpha = Math.max(0, (1 - u) * 0.12);
-        for (const s of skyStars) s.alpha = Math.max(0, (s.alpha || 0) * (1 - u));
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.clearRect(0, 0, W, H);
-        if (veilAlpha > 0.01) {
-          ctx.fillStyle = `rgba(7,11,24,${veilAlpha})`;
-          ctx.fillRect(0, 0, W, H);
-        }
-        ctx.globalCompositeOperation = "lighter";
-        for (const s of skyStars) if ((s.alpha || 0) > 0.01) drawSparklePoint(s);
-        ctx.globalCompositeOperation = "source-over";
-        if (u < 1) {
-          raf = requestAnimationFrame(fadeOut);
+      phase = "leaving";
+      hideLine();
+      // Already on live cake — punch through; no freeze/hold timer.
+      root.style.background = "transparent";
+      veilAlpha = 0;
+      veil.style.opacity = "0";
+      let start = performance.now();
+      const fadeStars = () => {
+        const t = Math.min(1, (performance.now() - start) / FADE_MS);
+        const e = easeOutCubic(t);
+        for (const s of skyStars) s.alpha *= 1 - e * 0.08;
+        if (leadStar) leadStar.alpha *= 1 - e * 0.06;
+        for (const tr of trail) tr.a *= 1 - e * 0.1;
+        root.style.opacity = String(1 - e * 0.92);
+        if (t < 1) {
+          drawSequence();
+          requestAnimationFrame(fadeStars);
           return;
         }
-        root.style.opacity = "0";
-        root.setAttribute("aria-hidden", "true");
+        finished = true;
+        alive = false;
+        cancelAnimationFrame(raf);
         revealControls();
-        try {
-          if (masterGain && audioCtx) {
-            const t = audioCtx.currentTime;
-            masterGain.gain.cancelScheduledValues(t);
-            masterGain.gain.setValueAtTime(Math.max(masterGain.gain.value, 0.0001), t);
-            masterGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
-          }
-        } catch (_) {}
-        window.setTimeout(() => {
-          try {
-            root.remove();
-          } catch (_) {}
-          try {
-            handoffStyle.remove();
-          } catch (_) {}
-          try {
-            if (audioCtx) audioCtx.close();
-          } catch (_) {}
-        }, 400);
+        root.remove();
+        window.__BIRTHDAY_INTRO_DONE = true;
       };
-      raf = requestAnimationFrame(fadeOut);
+      // Ensure cake is running under us
+      if (!cakeScriptsInjected) prepCakeEarly();
+      requestAnimationFrame(fadeStars);
     }
 
-    /** Skip / reduced-motion / watchdog entry — still never hard-cut if cake is mid-load. */
     function leaveToCake() {
+      if (finished) return;
       prepCakeEarly();
-      if (cakeReady || reduce) {
-        finishHandoff();
-        return;
-      }
-      // Wait briefly for first cake frame while spiral could still be mid-flight.
-      const start = performance.now();
-      const wait = () => {
-        if (finished) return;
-        if (cakeReady || performance.now() - start > 8000) {
-          finishHandoff();
-          return;
-        }
-        requestAnimationFrame(wait);
-      };
-      requestAnimationFrame(wait);
+      finishHandoff("skip");
     }
 
     function setPhase(next) {
       phase = next;
       phaseStart = performance.now();
+      lastPhaseChangeAt = Date.now();
+      lastPhaseSeen = next;
+      if (next === "galaxy" || next === "settle") {
+        motionElapsed = 0;
+        lastGalaxyNow = phaseStart;
+        if (next === "galaxy") galaxyFrames = 0;
+        if (next === "settle") settleFrames = 0;
+      }
     }
 
-    /** Fireworks done → linger → star-written lines → formwork nebula → cake silhouette. */
     function beginExit() {
-      if (finished || phase !== "show") return;
-      for (const r of rockets) {
-        if (r.voice && r.voice.stop) r.voice.stop();
-        r.alive = false;
+      if (phase !== "show") return;
+      // Last burst: sparks fade; birth ONE bright lead spark with thin trail
+      birthLeadFromField();
+      // Soft-kill remaining fireworks field
+      for (const p of particles) {
+        p.alpha *= 0.55;
+        p.decay = (p.decay || 0.02) * 2.5;
+      }
+      for (const sp of sparks) {
+        sp.alpha *= 0.4;
+        sp.decay = (sp.decay || 0.03) * 2.2;
       }
       rockets = [];
-      skip.style.transition = "opacity 0.55s ease";
-      skip.style.opacity = "0";
-      skip.style.pointerEvents = "none";
-
-      if (reduce) {
-        leaveToCake();
-        return;
-      }
-
-      // Never leave #intro-gate covering the cake if the star story stalls.
-      if (handoffWatch) window.clearTimeout(handoffWatch);
-      handoffWatch = window.setTimeout(() => {
-        if (!finished) leaveToCake();
-      }, HANDOFF_WATCHDOG_MS);
-
-      harvestSkyFromField(true);
-      midHarvestDone = false;
-      wordsStarted = false;
-      setPhase("linger");
-      if (raf) cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(loop);
-    }
-
-    function startWords() {
-      // CRITICAL: must be once — previously called every RAF while fonts.load pending,
-      // stacking getImageData work and freezing the tab (and trapping gestures under the gate).
-      if (wordsStarted || finished) return;
-      wordsStarted = true;
+      snapshotLead();
       wordIndex = 0;
-      wordSub = "morph";
-      // Warm the real cake under the gate during the pact lines (empty-cache friendly).
-      prepCakeEarly();
-      try {
-        assignWordTargets(LINES[0]);
-      } catch (_) {
-        // If glyph sampling fails, still advance so we never freeze on linger.
-      }
+      showLine(0);
+      snapshotLead();
       setPhase("words");
+      handoffWatch = Date.now();
+      lastPhaseChangeAt = Date.now();
+      lastPhaseSeen = "words";
+      // Start cake after the first line is on screen (keeps lead-star motion alive)
+      window.setTimeout(() => {
+        if (!finished && (phase === "words" || phase === "galaxy" || phase === "settle")) {
+          prepCakeEarly();
+        }
+      }, 700);
     }
 
     function advanceSequence(now) {
-      const elapsed = now - phaseStart;
-      if (phase === "linger") {
-        // One mid-linger harvest only (not every frame).
-        if (!midHarvestDone && elapsed > LINGER_MS * 0.2) {
-          midHarvestDone = true;
-          harvestSkyFromField(false);
-        }
-        // Top up sky stars across a few frames instead of one hitchy burst.
-        if (skyStars.length < Math.min(MAX_SKY, W < 720 ? 420 : 640)) {
-          let budget = 60;
-          while (skyStars.length < Math.min(MAX_SKY, W < 720 ? 420 : 640) && budget-- > 0) {
-            skyStars.push(makeCakeStyleStar(between(0, W), between(0, H)));
-          }
-        }
-        for (const p of particles) p.alpha -= 0.01;
-        particles = particles.filter((p) => p.alpha > 0.03);
-        for (const s of sparks) s.alpha -= 0.018;
-        sparks = sparks.filter((s) => s.alpha > 0.03);
-        if (elapsed >= LINGER_MS) startWords();
+      if (phase !== lastPhaseSeen) {
+        lastPhaseSeen = phase;
+        lastPhaseChangeAt = Date.now();
+      }
+      // Only bail if a single phase is stuck (not total intro duration)
+      if (Date.now() - lastPhaseChangeAt > HANDOFF_WATCHDOG_MS) {
+        finishHandoff("watchdog-stuck:" + phase);
         return;
       }
       if (phase === "words") {
-        if (wordSub === "morph") {
-          const u = Math.min(1, elapsed / WORD_MORPH_MS);
-          updateLerpMorph(u);
-          if (u >= 1) {
+        const elapsed = now - phaseStart;
+        if (wordSub === "in") {
+          leadBesideLine(wordIndex, elapsed / LINE_MOVE_MS);
+          if (elapsed >= LINE_MOVE_MS) {
             wordSub = "hold";
             phaseStart = now;
+            snapshotLead();
           }
-        } else {
-          // Hold formed line
-          if (elapsed >= WORD_HOLD_MS) {
+        } else if (wordSub === "hold") {
+          // Keep a gentle drift beside the readable line
+          if (leadStar) {
+            leadStar.x += Math.sin(now * 0.0022) * 0.15;
+            leadStar.y += Math.cos(now * 0.0018) * 0.12;
+            pushTrail(leadStar.x, leadStar.y);
+          }
+          warmLiveTargetsAsync();
+          if (elapsed >= LINE_HOLD_MS) {
+            wordSub = "out";
+            phaseStart = now;
+            hideLine();
+            snapshotLead();
+          }
+        } else if (wordSub === "out") {
+          if (elapsed >= LINE_FADE_MS) {
             wordIndex += 1;
-            if (wordIndex < LINES.length) {
-              wordSub = "morph";
-              try {
-                assignWordTargets(LINES[wordIndex]);
-              } catch (_) {}
-              phaseStart = now;
+            if (wordIndex >= LINES.length) {
+              // Last line faded — same star keeps turning; trail → first arm
+              seedGalaxyFromTrail();
+              setPhase("galaxy");
             } else {
-              try {
-                assignNebulaTargets();
-              } catch (_) {}
-              setPhase("nebula");
+              showLine(wordIndex);
+              snapshotLead();
+              wordSub = "in";
+              phaseStart = now;
             }
           }
         }
         return;
       }
-      if (phase === "nebula") {
-        const u = Math.min(1, elapsed / NEBULA_MS);
-        updateNebula(u);
-        if (u >= 1) {
-          try {
-            assignCakeTargets();
-          } catch (_) {}
-          // Continuous spiral: keep turning → curl inward → settle (no hold freeze).
-          setPhase("spiral");
+      if (phase === "galaxy") {
+        lastGalaxyNow = now;
+        galaxyFrames += 1;
+        // Catch up toward wall time; go faster only when badly behind (sparse FPS)
+        const wall = Math.max(0, (now - phaseStart) / 1000);
+        const behind = wall - motionElapsed;
+        const step = behind > 2.5 ? 0.45 : 0.18;
+        motionElapsed = Math.min(wall, motionElapsed + step);
+        updateGalaxy(motionElapsed * 1000, now);
+        if (motionElapsed * 1000 >= GALAXY_GROW_MS * 0.85 && galaxyFrames >= 12) {
+          setPhase("settle");
+          settleAssigned = false;
+          motionElapsed = 0;
+          settleFrames = 0;
+          lastGalaxyNow = now;
+          assignSettleTargets();
         }
         return;
       }
-      if (phase === "spiral") {
-        updateSpiral(elapsed);
-        return;
+      if (phase === "settle") {
+        updateSettle(now);
       }
     }
 
     function drawSequence() {
-      ctx.globalCompositeOperation = "source-over";
-      // Clear fully so the warming cake can show through once veilAlpha drops.
       ctx.clearRect(0, 0, W, H);
-      const bgA = phase === "spiral" ? veilAlpha : 1;
-      if (bgA > 0.001) {
-        ctx.fillStyle = `rgba(7,11,24,${bgA})`;
+      // Soft night while cake warms; punch through as veil drops
+      if (veilAlpha > 0.02) {
+        ctx.fillStyle = `rgba(7,11,24,${0.55 * veilAlpha})`;
         ctx.fillRect(0, 0, W, H);
       }
-
-      if (phase === "nebula" || (phase === "spiral" && veilAlpha > 0.2)) {
-        const g = ctx.createRadialGradient(W * 0.5, H * 0.46, 4, W * 0.5, H * 0.46, Math.min(W, H) * 0.52);
-        g.addColorStop(0, `rgba(255, 217, 160,${0.09 * Math.min(1, bgA)})`);
-        g.addColorStop(0.55, `rgba(90, 108, 255,${0.05 * Math.min(1, bgA)})`);
-        g.addColorStop(1, "rgba(7, 11, 24, 0)");
-        ctx.fillStyle = g;
-        ctx.fillRect(0, 0, W, H);
-      }
-
-      ctx.globalCompositeOperation = "lighter";
-      if (phase === "linger") {
+      // Fading firework remnants during words
+      if (phase === "words") {
+        ctx.globalCompositeOperation = "lighter";
         for (const p of particles) drawParticle(p);
-        for (const s of sparks) {
+        for (const sp of sparks) {
+          ctx.globalAlpha = sp.alpha * 0.5;
+          ctx.fillStyle = `hsla(${sp.hue || 42}, 80%, 70%, 1)`;
           ctx.beginPath();
-          ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
-          ctx.fillStyle = `hsla(${s.hue},100%,78%,${s.alpha})`;
+          ctx.arc(sp.x, sp.y, Math.max(0.6, sp.size || 1), 0, Math.PI * 2);
           ctx.fill();
         }
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
       }
-      for (const s of skyStars) {
-        if ((s.alpha || 0) > 0.015) drawSparklePoint(s);
-      }
+      // Additive blend so the lead star + trail read as one bright spark
+      ctx.globalCompositeOperation = "lighter";
+      drawTrail();
+      for (const s of skyStars) drawSparklePoint(s);
+      if (leadStar) drawSparklePoint(leadStar);
       ctx.globalCompositeOperation = "source-over";
     }
 
     function onActivate() {
-      // Clicks only unlock audio — never skip the star-word / nebula story.
-      // Use Skip › to jump ahead. Auto beginExit runs after the short fireworks.
       unlockAudio();
-      enterArmed = true;
+      // Second click does not skip — only Skip button / sequence advances.
     }
+
 
     function makeParticle(position, hue, type, angle, speed, vz) {
       const config = EXPLOSION_CONFIGS[type] || EXPLOSION_CONFIGS.peony;
@@ -1733,8 +1927,12 @@
       const still = [];
       for (const p of particles) {
         if (p.alpha > 0) still.push(p);
-        else if (p.y < H * 0.72 && (p.sparkle || p.shape === "star" || p.shape === "diamond")) {
-          pinSkyStar(p, false);
+        else if (
+          skyStars.length < MAX_SKY &&
+          p.y < H * 0.72 &&
+          (p.sparkle || p.shape === "star" || p.shape === "diamond")
+        ) {
+          skyStars.push(pinSkyStar(p));
         }
       }
       particles = still;
@@ -1750,7 +1948,9 @@
       const liveSparks = [];
       for (const s of sparks) {
         if (s.alpha > 0) liveSparks.push(s);
-        else if (s.y < H * 0.75) pinSkyStar(s, false);
+        else if (skyStars.length < MAX_SKY && s.y < H * 0.75) {
+          skyStars.push(pinSkyStar(s));
+        }
       }
       sparks = liveSparks;
       // Sky leftovers stay still — no drift/shake while fireworks finish.
@@ -1852,25 +2052,47 @@
       ctx.globalCompositeOperation = "source-over";
     }
 
-    let last = 0;
     function loop(now) {
-      if (phase === "leaving") return;
-      if (phase !== "show") {
-        if (!alive && phase === "leaving") return;
-        advanceSequence(now);
-        if (phase === "leaving") return;
-        drawSequence();
-        raf = requestAnimationFrame(loop);
-        return;
-      }
       if (!alive) return;
-      const raw = last ? Math.min(48, now - last) : 16.7;
-      last = now;
-      const dt = raw / (1000 / 60);
-      tick(dt);
-      draw();
-      raf = requestAnimationFrame(loop);
+      try {
+        if (phase === "words" || phase === "galaxy" || phase === "settle") {
+          // Soft-decay leftover fireworks during words
+          if (phase === "words") {
+            for (const p of particles) {
+              p.x += (p.vx || 0) * 0.35;
+              p.y += (p.vy || 0) * 0.35;
+              p.alpha -= (p.decay || 0.02) * 1.8;
+            }
+            particles = particles.filter((p) => p.alpha > 0.04);
+            for (const sp of sparks) {
+              sp.x += (sp.vx || 0) * 0.3;
+              sp.y += (sp.vy || 0) * 0.3;
+              sp.alpha -= (sp.decay || 0.03) * 1.6;
+            }
+            sparks = sparks.filter((sp) => sp.alpha > 0.04);
+          }
+          advanceSequence(now);
+          if (phase === "leaving") return;
+          drawSequence();
+          raf = requestAnimationFrame(loop);
+          return;
+        }
+        if (phase === "leaving") return;
+        const raw = last ? Math.min(48, now - last) : 16.7;
+        last = now;
+        const dt = raw / (1000 / 60);
+        tick(dt);
+        draw();
+        raf = requestAnimationFrame(loop);
+      } catch (err) {
+        try {
+          console.error("[intro]", err);
+        } catch (_) {}
+        raf = requestAnimationFrame(loop);
+      }
     }
+
+    let last = 0;
 
     resize();
     window.addEventListener("resize", resize);
@@ -1889,13 +2111,12 @@
       else leaveToCake();
     });
 
-    // Try autoplay (often blocked until gesture; gesture unlocks)
     unlockAudio();
 
     if (reduce) {
-      window.setTimeout(beginExit, 1200);
+      prepCakeEarly();
+      window.setTimeout(beginExit, 800);
     } else {
-      // Short opening barrage — staggered so each whistle→boom pair stays audible
       const openCount = Math.min(4, VARIANTS.length);
       for (let i = 0; i < openCount; i++) {
         window.setTimeout(() => {
