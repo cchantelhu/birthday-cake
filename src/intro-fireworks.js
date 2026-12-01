@@ -1,7 +1,8 @@
 /**
  * Birthday intro gate — intense multi-variant fireworks (Sparkle-style:
  * https://www.sparkle.graphics/guide/fireworks.html) + pact copy.
- * Audio: launch whistle (rising bandpass) then explode boom — not generic hiss.
+ * Audio: CC0 sample launch whistle → boom (synth fallback). See assets/sfx/CREDITS.txt.
+ * Exit: Milky Way / star-river swirl → circle → cake (intro-only; cake stays v3).
  * Runs before the R3F cake bundle so the display gets a full frame budget.
  * Cake scene stays on birthday-cake-v3 baseline (?v=116 scripts).
  */
@@ -9,7 +10,17 @@
   function boot() {
     const FADE_MS = 1200;
     const HINT_MS = 7000;
-    const TOTAL_MS = 12000;
+    const TOTAL_MS = 11000;
+    const RIVER_MS = 2800;
+    const SFX_BASE = "./assets/sfx/";
+    const SFX_WHISTLE = SFX_BASE + "whistle.mp3";
+    const SFX_BOOMS = [
+      SFX_BASE + "boom-0.mp3",
+      SFX_BASE + "boom-1.mp3",
+      SFX_BASE + "boom-2.mp3",
+      SFX_BASE + "boom-3.mp3",
+      SFX_BASE + "boom-sp.mp3",
+    ];
 
     const COPY = [
       "I made a little pact with the universe.",
@@ -293,11 +304,14 @@
     let finished = false;
     let hintShown = false;
     let enterArmed = false; // first gesture unlocks audio only; second enters cake
+    let phase = "show"; // show | river | leaving
     let raf = 0;
     let spawnAcc = 0;
     let rockets = [];
     let particles = [];
     let sparks = [];
+    let riverStars = [];
+    let riverStart = 0;
     let variantCursor = 0;
 
     function between(a, b) {
@@ -319,13 +333,16 @@
       return v;
     }
 
-    // ——— Web Audio: launch whistle → explode boom (not generic hiss) ———
+    // ——— Web Audio: CC0 sample whistle→boom, synth fallback ———
     let audioCtx = null;
     let masterGain = null;
     let audioUnlocked = false;
     let activeWhistles = 0;
     const MAX_WHISTLES = 5;
     let sharedNoise = null;
+    let whistleBuf = null;
+    let boomBufs = [];
+    let sfxLoading = false;
 
     function ensureAudio() {
       if (audioCtx) return audioCtx;
@@ -335,7 +352,7 @@
       masterGain = audioCtx.createGain();
       masterGain.gain.value = 0.38;
       masterGain.connect(audioCtx.destination);
-      // Long looping noise buffer reused for whistle & short boom crack
+      // Long looping noise buffer reused for synth whistle & short boom crack
       const len = audioCtx.sampleRate * 2;
       sharedNoise = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
       const data = sharedNoise.getChannelData(0);
@@ -343,15 +360,65 @@
       return audioCtx;
     }
 
+    function decodeSfx(url) {
+      return fetch(url)
+        .then((r) => {
+          if (!r.ok) throw new Error("sfx " + url);
+          return r.arrayBuffer();
+        })
+        .then((ab) => audioCtx.decodeAudioData(ab.slice(0)));
+    }
+
+    function preloadSfx() {
+      if (!ensureAudio() || sfxLoading || (whistleBuf && boomBufs.length)) return;
+      sfxLoading = true;
+      decodeSfx(SFX_WHISTLE)
+        .then((buf) => {
+          whistleBuf = buf;
+        })
+        .catch(() => {})
+        .then(() =>
+          Promise.all(
+            SFX_BOOMS.map((u) =>
+              decodeSfx(u)
+                .then((b) => b)
+                .catch(() => null)
+            )
+          )
+        )
+        .then((bufs) => {
+          boomBufs = (bufs || []).filter(Boolean);
+          sfxLoading = false;
+        })
+        .catch(() => {
+          sfxLoading = false;
+        });
+    }
+
     function unlockAudio() {
       const ac = ensureAudio();
       if (!ac) return;
       if (ac.state === "suspended") ac.resume().catch(() => {});
       audioUnlocked = true;
+      preloadSfx();
     }
 
-    /** Rising bandpass-noise rocket whistle; returns a voice to stop on boom. */
-    function startLaunchWhistle() {
+    function playBuffer(buf, gainValue, rate) {
+      if (!buf || !audioCtx || !masterGain) return null;
+      const ac = audioCtx;
+      const src = ac.createBufferSource();
+      src.buffer = buf;
+      if (rate) src.playbackRate.value = rate;
+      const g = ac.createGain();
+      g.gain.value = gainValue;
+      src.connect(g);
+      g.connect(masterGain);
+      src.start();
+      return { src, g };
+    }
+
+    /** Synth rising bandpass-noise rocket whistle (fallback). */
+    function startSynthWhistle() {
       if (!audioUnlocked || !ensureAudio()) return null;
       if (activeWhistles >= MAX_WHISTLES) return null;
       const ac = audioCtx;
@@ -362,7 +429,6 @@
       src.buffer = sharedNoise;
       src.loop = true;
 
-      // Classic whistling rocket: noise through a rising bandpass
       const bp = ac.createBiquadFilter();
       bp.type = "bandpass";
       bp.Q.value = 14;
@@ -376,7 +442,6 @@
       g.gain.exponentialRampToValueAtTime(0.14, t0 + 0.08);
       g.gain.setValueAtTime(0.14, t0 + rise);
 
-      // Soft low whoosh under the whistle (launch thrust)
       const whoosh = ac.createBufferSource();
       whoosh.buffer = sharedNoise;
       whoosh.loop = true;
@@ -421,13 +486,41 @@
       };
     }
 
-    /** Sharp go-off boom (thump + short crack), after whistle is cut. */
-    function playExplosionBoom(kind) {
+    /** Launch whistle: CC0 sample preferred, synth fallback. */
+    function startLaunchWhistle() {
+      if (!audioUnlocked || !ensureAudio()) return null;
+      if (activeWhistles >= MAX_WHISTLES) return null;
+      if (whistleBuf) {
+        const ac = audioCtx;
+        const rate = between(0.92, 1.08);
+        const voice = playBuffer(whistleBuf, between(0.42, 0.58), rate);
+        if (!voice) return startSynthWhistle();
+        activeWhistles += 1;
+        let stopped = false;
+        return {
+          stop() {
+            if (stopped) return;
+            stopped = true;
+            activeWhistles = Math.max(0, activeWhistles - 1);
+            const t = ac.currentTime;
+            try {
+              voice.g.gain.cancelScheduledValues(t);
+              voice.g.gain.setValueAtTime(Math.max(voice.g.gain.value, 0.0001), t);
+              voice.g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+              voice.src.stop(t + 0.07);
+            } catch (_) {}
+          },
+        };
+      }
+      return startSynthWhistle();
+    }
+
+    /** Synth boom fallback (thump + crack). */
+    function playSynthBoom(kind) {
       if (!audioUnlocked || !ensureAudio()) return;
       const ac = audioCtx;
       const t0 = ac.currentTime;
 
-      // Body thump — the “boom”
       const thump = ac.createOscillator();
       const tg = ac.createGain();
       thump.type = "sine";
@@ -441,7 +534,6 @@
       thump.start(t0);
       thump.stop(t0 + 0.4);
 
-      // Short crack / go-off (not a long hiss)
       const crack = ac.createBufferSource();
       crack.buffer = sharedNoise;
       const cf = ac.createBiquadFilter();
@@ -460,7 +552,6 @@
       crack.start(t0);
       crack.stop(t0 + 0.24);
 
-      // Brief high snap at the attack
       const snap = ac.createBufferSource();
       snap.buffer = sharedNoise;
       const sf = ac.createBiquadFilter();
@@ -476,7 +567,6 @@
       snap.start(t0);
       snap.stop(t0 + 0.06);
 
-      // Light post-burst sparkles for crackle / crossette only
       if (kind === "crackle" || kind === "crossette") {
         for (let i = 0; i < 5; i++) {
           const delay = 0.06 + i * 0.04 + Math.random() * 0.02;
@@ -499,6 +589,34 @@
       }
     }
 
+    /** Sharp go-off boom: CC0 sample preferred, synth fallback. */
+    function playExplosionBoom(kind) {
+      if (!audioUnlocked || !ensureAudio()) return;
+      if (boomBufs.length) {
+        const buf = boomBufs[(Math.random() * boomBufs.length) | 0];
+        playBuffer(buf, between(0.55, 0.78), between(0.94, 1.06));
+        // Tiny synth thump under sample for body
+        try {
+          const ac = audioCtx;
+          const t0 = ac.currentTime;
+          const thump = ac.createOscillator();
+          const tg = ac.createGain();
+          thump.type = "sine";
+          thump.frequency.setValueAtTime(between(70, 100), t0);
+          thump.frequency.exponentialRampToValueAtTime(36, t0 + 0.22);
+          tg.gain.setValueAtTime(0.0001, t0);
+          tg.gain.exponentialRampToValueAtTime(0.14, t0 + 0.006);
+          tg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.28);
+          thump.connect(tg);
+          tg.connect(masterGain);
+          thump.start(t0);
+          thump.stop(t0 + 0.3);
+        } catch (_) {}
+        return;
+      }
+      playSynthBoom(kind);
+    }
+
     function resize() {
       W = root.clientWidth || window.innerWidth;
       H = root.clientHeight || window.innerHeight;
@@ -519,26 +637,130 @@
       }
     }
 
-    function finish() {
+    function easeInOut(t) {
+      return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    }
+
+    /** Build Milky Way / star-river field (formwork-nebula spiral math → 2D). */
+    function buildStarRiver() {
+      const count = W < 720 ? 2400 : 5200;
+      const branches = 4;
+      const R = Math.min(W, H) * 0.48;
+      const ringR = Math.min(W, H) * 0.22;
+      const cx = W * 0.5;
+      const cy = H * 0.48;
+      const insideHue = 42;
+      const outsideHue = 225;
+      riverStars = [];
+
+      // Seed a few living firework particles into the river
+      for (let i = 0; i < particles.length && i < 180; i++) {
+        const p = particles[i];
+        const dx = p.x - cx;
+        const dy = p.y - cy;
+        const radius = Math.min(R, Math.hypot(dx, dy) || between(R * 0.15, R));
+        const ang = Math.atan2(dy, dx);
+        riverStars.push({
+          branchAng: ang,
+          radius0: radius,
+          ringR: ringR + between(-10, 10),
+          ringAng: ang + between(-0.2, 0.2),
+          hue: p.hue,
+          size: between(0.9, 2.2),
+          tw: Math.random() * Math.PI * 2,
+          x: p.x,
+          y: p.y,
+        });
+      }
+
+      for (let i = riverStars.length; i < count; i++) {
+        const radius = Math.pow(Math.random(), 1.35) * R;
+        const branch = ((i % branches) / branches) * Math.PI * 2;
+        const spin = radius * 0.95;
+        const rx = Math.pow(Math.random(), 2.4) * (Math.random() < 0.5 ? 1 : -1) * 0.38 * radius;
+        const ry = Math.pow(Math.random(), 2.4) * (Math.random() < 0.5 ? 1 : -1) * 0.22 * radius;
+        const ang = branch + spin;
+        const t = radius / R;
+        const hue = insideHue + (outsideHue - insideHue) * t + between(-12, 12);
+        riverStars.push({
+          branchAng: ang,
+          radius0: radius,
+          jitterX: rx,
+          jitterY: ry,
+          ringR: ringR + between(-14, 14) * (0.35 + t * 0.65),
+          ringAng: ((i / count) * Math.PI * 2) + between(-0.04, 0.04),
+          hue,
+          size: between(0.55, 1.85) * (1.15 - t * 0.35),
+          tw: Math.random() * Math.PI * 2,
+          x: cx + Math.cos(ang) * radius + rx,
+          y: cy + Math.sin(ang) * radius * 0.62 + ry,
+        });
+      }
+      particles.length = 0;
+      sparks.length = 0;
+      rockets.length = 0;
+    }
+
+    function updateStarRiver(u) {
+      const cx = W * 0.5;
+      const cy = H * 0.48;
+      // 0–0.42 swirl arms; 0.42–0.82 collapse to circle; 0.82–1 brighten/contract
+      const swirlU = Math.min(1, u / 0.42);
+      const morphU = u < 0.42 ? 0 : Math.min(1, (u - 0.42) / 0.4);
+      const finU = u < 0.82 ? 0 : Math.min(1, (u - 0.82) / 0.18);
+      const spinExtra = swirlU * 2.8 + morphU * 1.4;
+      const morph = easeInOut(morphU);
+      const shrink = 1 - finU * 0.28;
+
+      for (const s of riverStars) {
+        const spiralAng = s.branchAng + spinExtra * (0.55 + s.radius0 / (Math.min(W, H) * 0.5));
+        const spiralR = s.radius0 * (1 - morph * 0.15);
+        const sx = cx + Math.cos(spiralAng) * spiralR + (s.jitterX || 0) * (1 - morph);
+        const sy = cy + Math.sin(spiralAng) * spiralR * 0.62 + (s.jitterY || 0) * (1 - morph);
+        const rx = cx + Math.cos(s.ringAng + spinExtra * 0.35) * s.ringR * shrink;
+        const ry = cy + Math.sin(s.ringAng + spinExtra * 0.35) * s.ringR * shrink;
+        s.x = sx + (rx - sx) * morph;
+        s.y = sy + (ry - sy) * morph;
+        s.alpha = 0.35 + swirlU * 0.35 + morph * 0.25 + finU * 0.2;
+        s.drawSize = s.size * (1 + finU * 0.55);
+        s.twinkle = 0.65 + 0.35 * Math.sin(s.tw + u * 14);
+      }
+    }
+
+    function drawStarRiver() {
+      ctx.globalCompositeOperation = "lighter";
+      for (const s of riverStars) {
+        const a = (s.alpha || 0.7) * (s.twinkle || 1);
+        const sz = s.drawSize || s.size;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, sz, 0, Math.PI * 2);
+        ctx.fillStyle = `hsla(${s.hue}, 92%, ${68 + (s.twinkle || 0) * 18}%, ${a})`;
+        ctx.fill();
+      }
+      ctx.globalCompositeOperation = "source-over";
+    }
+
+    function leaveToCake() {
       if (finished) return;
       finished = true;
+      phase = "leaving";
       alive = false;
       if (raf) cancelAnimationFrame(raf);
-      for (const r of rockets) {
-        if (r.voice && r.voice.stop) r.voice.stop();
-      }
-      root.style.opacity = "0";
       root.style.pointerEvents = "none";
-      root.setAttribute("aria-hidden", "true");
-      try {
-        if (masterGain && audioCtx) {
-          const t = audioCtx.currentTime;
-          masterGain.gain.cancelScheduledValues(t);
-          masterGain.gain.setValueAtTime(Math.max(masterGain.gain.value, 0.0001), t);
-          masterGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
-        }
-      } catch (_) {}
+      // Mount cake under the final ring, then fade the gate away.
       loadCakeBundle();
+      window.setTimeout(() => {
+        root.style.opacity = "0";
+        root.setAttribute("aria-hidden", "true");
+        try {
+          if (masterGain && audioCtx) {
+            const t = audioCtx.currentTime;
+            masterGain.gain.cancelScheduledValues(t);
+            masterGain.gain.setValueAtTime(Math.max(masterGain.gain.value, 0.0001), t);
+            masterGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+          }
+        } catch (_) {}
+      }, 420);
       window.setTimeout(() => {
         try {
           root.remove();
@@ -546,7 +768,32 @@
         try {
           if (audioCtx) audioCtx.close();
         } catch (_) {}
-      }, FADE_MS + 80);
+      }, FADE_MS + 500);
+    }
+
+    /** Intro exit: star-river swirl → circle, then cake. */
+    function beginExit() {
+      if (finished || phase !== "show") return;
+      for (const r of rockets) {
+        if (r.voice && r.voice.stop) r.voice.stop();
+        r.alive = false;
+      }
+      header.style.transition = "opacity 0.7s ease";
+      header.style.opacity = "0";
+      skip.style.opacity = "0";
+      skip.style.pointerEvents = "none";
+
+      if (reduce) {
+        leaveToCake();
+        return;
+      }
+
+      phase = "river";
+      riverStart = performance.now();
+      buildStarRiver();
+      // Restart the frame loop so the river phase always paints (even if show loop stalled).
+      if (raf) cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(loop);
     }
 
     function showHint() {
@@ -557,15 +804,15 @@
 
     function onActivate() {
       unlockAudio();
-      if (finished) return;
+      if (finished || phase !== "show") return;
       // First click: unlock whistle→boom audio and keep watching the show.
-      // Second click (after arming): enter the cake.
+      // Second click (after arming): enter via star-river → cake.
       if (!enterArmed) {
         enterArmed = true;
         showHint();
         return;
       }
-      finish();
+      beginExit();
     }
 
     function makeParticle(position, hue, type, angle, speed, vz) {
@@ -822,6 +1069,7 @@
     }
 
     function tick(dt) {
+      if (phase !== "show") return;
       // Intense show: frequent multi-rocket volleys
       spawnAcc += dt;
       const spawnEvery = 9;
@@ -986,6 +1234,27 @@
 
     let last = 0;
     function loop(now) {
+      if (!alive && phase !== "river") return;
+      if (phase === "river") {
+        const u = Math.min(1, (now - riverStart) / RIVER_MS);
+        updateStarRiver(u);
+        ctx.fillStyle = "#070b18";
+        ctx.fillRect(0, 0, W, H);
+        // Soft nebula wash while swirling
+        const g = ctx.createRadialGradient(W * 0.5, H * 0.48, 8, W * 0.5, H * 0.48, Math.min(W, H) * 0.55);
+        g.addColorStop(0, "rgba(255, 214, 140, 0.16)");
+        g.addColorStop(0.45, "rgba(90, 110, 220, 0.08)");
+        g.addColorStop(1, "rgba(7, 11, 24, 0)");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, W, H);
+        drawStarRiver();
+        if (u >= 1) {
+          leaveToCake();
+          return;
+        }
+        raf = requestAnimationFrame(loop);
+        return;
+      }
       if (!alive) return;
       const raw = last ? Math.min(48, now - last) : 16.7;
       last = now;
@@ -1008,7 +1277,7 @@
     skip.addEventListener("click", (ev) => {
       ev.stopPropagation();
       unlockAudio();
-      finish();
+      beginExit();
     });
 
     // Try autoplay (often blocked until gesture; gesture unlocks)
@@ -1016,19 +1285,19 @@
 
     if (reduce) {
       showHint();
-      window.setTimeout(finish, 1600);
+      window.setTimeout(beginExit, 1600);
     } else {
       // Opening barrage — staggered so each whistle→boom pair stays audible
       const openCount = Math.min(6, VARIANTS.length);
       for (let i = 0; i < openCount; i++) {
         window.setTimeout(() => {
-          if (!alive || finished) return;
+          if (!alive || finished || phase !== "show") return;
           launchRocket(VARIANTS[i]);
         }, i * 220);
       }
       raf = requestAnimationFrame(loop);
       window.setTimeout(showHint, HINT_MS);
-      window.setTimeout(finish, TOTAL_MS);
+      window.setTimeout(beginExit, TOTAL_MS);
     }
   } // end boot
 

@@ -50,6 +50,8 @@ Melody of “Happy Birthday to You” is public domain in the US; this recording
 
 File: `audio/happy-birthday-acoustic-guitar.mp3`
 
+Intro fireworks SFX (CC0): `assets/sfx/` — see `assets/sfx/CREDITS.txt` (Freesound Rudmer_Rotteveel booms + SpritePilot whistle/boom slices). Synth fallback remains in `src/intro-fireworks.js`.
+
 ## Privacy
 
 - Uploaded photos are stored in this site’s local database on the current device and browser; they are not written into this GitHub repository.
@@ -66,6 +68,8 @@ Static build files ready for GitHub Pages:
 - `assets/` — built particle JavaScript and CSS
 - `mediapipe/` — gesture recognition runtime
 - `audio/` — birthday music (CC0)
+- `assets/sfx/` — intro fireworks whistle/boom samples (CC0)
+- `src/intro-fireworks.js` — Sparkle-style fireworks intro + star-river → cake transition
 - `gift-config.js` — personalization (name, line, eight wishes)
 - `src/wish-frames.js` — builds PNG textures for the eight gold frames
 - `src/wish-layer.js` — HUD greeting sync; demotes photo-upload chrome
