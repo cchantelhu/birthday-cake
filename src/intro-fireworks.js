@@ -1,6 +1,7 @@
 /**
  * Birthday intro gate — intense multi-variant fireworks (Sparkle-style:
- * https://www.sparkle.graphics/guide/fireworks.html) + pact copy + boom/whistle audio.
+ * https://www.sparkle.graphics/guide/fireworks.html) + pact copy.
+ * Audio: launch whistle (rising bandpass) then explode boom — not generic hiss.
  * Runs before the R3F cake bundle so the display gets a full frame budget.
  * Cake scene stays on birthday-cake-v3 baseline (?v=116 scripts).
  */
@@ -291,6 +292,7 @@
     let alive = true;
     let finished = false;
     let hintShown = false;
+    let enterArmed = false; // first gesture unlocks audio only; second enters cake
     let raf = 0;
     let spawnAcc = 0;
     let rockets = [];
@@ -317,10 +319,13 @@
       return v;
     }
 
-    // ——— Web Audio fireworks (procedural; no extra asset) ———
+    // ——— Web Audio: launch whistle → explode boom (not generic hiss) ———
     let audioCtx = null;
     let masterGain = null;
     let audioUnlocked = false;
+    let activeWhistles = 0;
+    const MAX_WHISTLES = 5;
+    let sharedNoise = null;
 
     function ensureAudio() {
       if (audioCtx) return audioCtx;
@@ -328,8 +333,13 @@
       if (!AC) return null;
       audioCtx = new AC();
       masterGain = audioCtx.createGain();
-      masterGain.gain.value = 0.32;
+      masterGain.gain.value = 0.38;
       masterGain.connect(audioCtx.destination);
+      // Long looping noise buffer reused for whistle & short boom crack
+      const len = audioCtx.sampleRate * 2;
+      sharedNoise = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const data = sharedNoise.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
       return audioCtx;
     }
 
@@ -340,87 +350,151 @@
       audioUnlocked = true;
     }
 
-    function noiseBuffer(duration) {
-      const ac = audioCtx;
-      const len = Math.max(1, (duration * ac.sampleRate) | 0);
-      const buf = ac.createBuffer(1, len, ac.sampleRate);
-      const data = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
-      return buf;
-    }
-
-    function playWhistle() {
-      if (!audioUnlocked || !ensureAudio()) return;
+    /** Rising bandpass-noise rocket whistle; returns a voice to stop on boom. */
+    function startLaunchWhistle() {
+      if (!audioUnlocked || !ensureAudio()) return null;
+      if (activeWhistles >= MAX_WHISTLES) return null;
       const ac = audioCtx;
       const t0 = ac.currentTime;
-      const osc = ac.createOscillator();
-      const g = ac.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(420 + Math.random() * 180, t0);
-      osc.frequency.exponentialRampToValueAtTime(980 + Math.random() * 420, t0 + 0.55);
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(0.09, t0 + 0.05);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.7);
-      osc.connect(g);
-      g.connect(masterGain);
-      osc.start(t0);
-      osc.stop(t0 + 0.75);
-    }
-
-    function playBoom(kind) {
-      if (!audioUnlocked || !ensureAudio()) return;
-      const ac = audioCtx;
-      const t0 = ac.currentTime;
-      const dur = kind === "crackle" ? 0.55 : kind === "willow" || kind === "brocade" ? 0.9 : 0.7;
+      const rise = between(0.55, 0.95);
 
       const src = ac.createBufferSource();
-      src.buffer = noiseBuffer(dur);
-      const filter = ac.createBiquadFilter();
-      filter.type = "lowpass";
-      filter.frequency.setValueAtTime(kind === "crackle" ? 4200 : 900, t0);
-      filter.frequency.exponentialRampToValueAtTime(180, t0 + dur * 0.7);
+      src.buffer = sharedNoise;
+      src.loop = true;
+
+      // Classic whistling rocket: noise through a rising bandpass
+      const bp = ac.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.Q.value = 14;
+      const f0 = between(700, 1100);
+      const f1 = between(2200, 3400);
+      bp.frequency.setValueAtTime(f0, t0);
+      bp.frequency.exponentialRampToValueAtTime(f1, t0 + rise);
+
       const g = ac.createGain();
-      const peak = kind === "heart" || kind === "flower" ? 0.18 : 0.28;
       g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(peak, t0 + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      src.connect(filter);
-      filter.connect(g);
+      g.gain.exponentialRampToValueAtTime(0.14, t0 + 0.08);
+      g.gain.setValueAtTime(0.14, t0 + rise);
+
+      // Soft low whoosh under the whistle (launch thrust)
+      const whoosh = ac.createBufferSource();
+      whoosh.buffer = sharedNoise;
+      whoosh.loop = true;
+      const lp = ac.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.setValueAtTime(380, t0);
+      lp.frequency.exponentialRampToValueAtTime(160, t0 + rise);
+      const wg = ac.createGain();
+      wg.gain.setValueAtTime(0.0001, t0);
+      wg.gain.exponentialRampToValueAtTime(0.06, t0 + 0.05);
+      wg.gain.setValueAtTime(0.05, t0 + rise);
+
+      src.connect(bp);
+      bp.connect(g);
       g.connect(masterGain);
+      whoosh.connect(lp);
+      lp.connect(wg);
+      wg.connect(masterGain);
+
       src.start(t0);
-      src.stop(t0 + dur);
+      whoosh.start(t0);
+      activeWhistles += 1;
 
-      // thump body
-      const osc = ac.createOscillator();
-      const og = ac.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(90 + Math.random() * 40, t0);
-      osc.frequency.exponentialRampToValueAtTime(38, t0 + 0.35);
-      og.gain.setValueAtTime(0.0001, t0);
-      og.gain.exponentialRampToValueAtTime(0.22, t0 + 0.01);
-      og.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.4);
-      osc.connect(og);
-      og.connect(masterGain);
-      osc.start(t0);
-      osc.stop(t0 + 0.42);
+      let stopped = false;
+      return {
+        stop() {
+          if (stopped) return;
+          stopped = true;
+          activeWhistles = Math.max(0, activeWhistles - 1);
+          const t = ac.currentTime;
+          try {
+            g.gain.cancelScheduledValues(t);
+            g.gain.setValueAtTime(Math.max(g.gain.value, 0.0001), t);
+            g.gain.exponentialRampToValueAtTime(0.0001, t + 0.04);
+            wg.gain.cancelScheduledValues(t);
+            wg.gain.setValueAtTime(Math.max(wg.gain.value, 0.0001), t);
+            wg.gain.exponentialRampToValueAtTime(0.0001, t + 0.04);
+            src.stop(t + 0.06);
+            whoosh.stop(t + 0.06);
+          } catch (_) {}
+        },
+      };
+    }
 
-      if (kind === "crackle" || kind === "crossette" || kind === "strobe") {
-        for (let i = 0; i < 7; i++) {
-          const delay = 0.05 + i * 0.035 + Math.random() * 0.02;
-          const csrc = ac.createBufferSource();
-          csrc.buffer = noiseBuffer(0.05);
-          const cg = ac.createGain();
-          cg.gain.setValueAtTime(0.0001, t0 + delay);
-          cg.gain.exponentialRampToValueAtTime(0.12, t0 + delay + 0.004);
-          cg.gain.exponentialRampToValueAtTime(0.0001, t0 + delay + 0.05);
-          const cf = ac.createBiquadFilter();
-          cf.type = "highpass";
-          cf.frequency.value = 2500 + Math.random() * 3000;
-          csrc.connect(cf);
-          cf.connect(cg);
-          cg.connect(masterGain);
-          csrc.start(t0 + delay);
-          csrc.stop(t0 + delay + 0.06);
+    /** Sharp go-off boom (thump + short crack), after whistle is cut. */
+    function playExplosionBoom(kind) {
+      if (!audioUnlocked || !ensureAudio()) return;
+      const ac = audioCtx;
+      const t0 = ac.currentTime;
+
+      // Body thump — the “boom”
+      const thump = ac.createOscillator();
+      const tg = ac.createGain();
+      thump.type = "sine";
+      thump.frequency.setValueAtTime(between(95, 130), t0);
+      thump.frequency.exponentialRampToValueAtTime(between(32, 48), t0 + 0.28);
+      tg.gain.setValueAtTime(0.0001, t0);
+      tg.gain.exponentialRampToValueAtTime(0.42, t0 + 0.008);
+      tg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.38);
+      thump.connect(tg);
+      tg.connect(masterGain);
+      thump.start(t0);
+      thump.stop(t0 + 0.4);
+
+      // Short crack / go-off (not a long hiss)
+      const crack = ac.createBufferSource();
+      crack.buffer = sharedNoise;
+      const cf = ac.createBiquadFilter();
+      cf.type = "bandpass";
+      cf.Q.value = 1.2;
+      cf.frequency.setValueAtTime(between(900, 1600), t0);
+      cf.frequency.exponentialRampToValueAtTime(between(180, 320), t0 + 0.18);
+      const cg = ac.createGain();
+      const crackPeak = kind === "heart" || kind === "flower" ? 0.22 : 0.32;
+      cg.gain.setValueAtTime(0.0001, t0);
+      cg.gain.exponentialRampToValueAtTime(crackPeak, t0 + 0.006);
+      cg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
+      crack.connect(cf);
+      cf.connect(cg);
+      cg.connect(masterGain);
+      crack.start(t0);
+      crack.stop(t0 + 0.24);
+
+      // Brief high snap at the attack
+      const snap = ac.createBufferSource();
+      snap.buffer = sharedNoise;
+      const sf = ac.createBiquadFilter();
+      sf.type = "highpass";
+      sf.frequency.value = 2800;
+      const sg = ac.createGain();
+      sg.gain.setValueAtTime(0.0001, t0);
+      sg.gain.exponentialRampToValueAtTime(0.16, t0 + 0.003);
+      sg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.05);
+      snap.connect(sf);
+      sf.connect(sg);
+      sg.connect(masterGain);
+      snap.start(t0);
+      snap.stop(t0 + 0.06);
+
+      // Light post-burst sparkles for crackle / crossette only
+      if (kind === "crackle" || kind === "crossette") {
+        for (let i = 0; i < 5; i++) {
+          const delay = 0.06 + i * 0.04 + Math.random() * 0.02;
+          const pop = ac.createBufferSource();
+          pop.buffer = sharedNoise;
+          const pf = ac.createBiquadFilter();
+          pf.type = "bandpass";
+          pf.Q.value = 6;
+          pf.frequency.value = between(1800, 4200);
+          const pg = ac.createGain();
+          pg.gain.setValueAtTime(0.0001, t0 + delay);
+          pg.gain.exponentialRampToValueAtTime(0.08, t0 + delay + 0.003);
+          pg.gain.exponentialRampToValueAtTime(0.0001, t0 + delay + 0.04);
+          pop.connect(pf);
+          pf.connect(pg);
+          pg.connect(masterGain);
+          pop.start(t0 + delay);
+          pop.stop(t0 + delay + 0.05);
         }
       }
     }
@@ -450,6 +524,9 @@
       finished = true;
       alive = false;
       if (raf) cancelAnimationFrame(raf);
+      for (const r of rockets) {
+        if (r.voice && r.voice.stop) r.voice.stop();
+      }
       root.style.opacity = "0";
       root.style.pointerEvents = "none";
       root.setAttribute("aria-hidden", "true");
@@ -457,7 +534,7 @@
         if (masterGain && audioCtx) {
           const t = audioCtx.currentTime;
           masterGain.gain.cancelScheduledValues(t);
-          masterGain.gain.setValueAtTime(masterGain.gain.value, t);
+          masterGain.gain.setValueAtTime(Math.max(masterGain.gain.value, 0.0001), t);
           masterGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
         }
       } catch (_) {}
@@ -481,7 +558,10 @@
     function onActivate() {
       unlockAudio();
       if (finished) return;
-      if (!hintShown) {
+      // First click: unlock whistle→boom audio and keep watching the show.
+      // Second click (after arming): enter the cake.
+      if (!enterArmed) {
+        enterArmed = true;
         showHint();
         return;
       }
@@ -691,10 +771,12 @@
       return out;
     }
 
-    function explode(x, y, hue, variant) {
+    function explode(x, y, hue, variant, voice) {
       const kind = variant || nextVariant();
+      if (voice && voice.stop) voice.stop();
       particles.push(...createBurst(kind, { x, y }, hue));
-      playBoom(kind);
+      // Whistle cut → boom go-off (launch then explode)
+      playExplosionBoom(kind);
     }
 
     function launchRocket(forcedVariant) {
@@ -702,6 +784,7 @@
       const targetY = H * (0.08 + Math.random() * 0.48);
       const hue = Math.random() * 360;
       const variant = forcedVariant || nextVariant();
+      const voice = startLaunchWhistle();
       rockets.push({
         x,
         y: H + 12,
@@ -710,10 +793,10 @@
         speed: 3.6 + Math.random() * 2.4,
         hue,
         variant,
+        voice,
         trail: [],
         alive: true,
       });
-      playWhistle();
     }
 
     function drawStar(cx, cy, size, points, rot) {
@@ -761,7 +844,7 @@
         if (r.trail.length > 12) r.trail.pop();
         if (dist < 8 || r.y <= r.ty) {
           r.alive = false;
-          explode(r.x, r.y, r.hue, r.variant);
+          explode(r.x, r.y, r.hue, r.variant, r.voice);
         }
       }
       rockets = rockets.filter((r) => r.alive);
@@ -935,8 +1018,14 @@
       showHint();
       window.setTimeout(finish, 1600);
     } else {
-      // Opening barrage — cycle every requested kind quickly
-      for (let i = 0; i < Math.min(8, VARIANTS.length); i++) launchRocket(VARIANTS[i]);
+      // Opening barrage — staggered so each whistle→boom pair stays audible
+      const openCount = Math.min(6, VARIANTS.length);
+      for (let i = 0; i < openCount; i++) {
+        window.setTimeout(() => {
+          if (!alive || finished) return;
+          launchRocket(VARIANTS[i]);
+        }, i * 220);
+      }
       raf = requestAnimationFrame(loop);
       window.setTimeout(showHint, HINT_MS);
       window.setTimeout(finish, TOTAL_MS);
