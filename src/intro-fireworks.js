@@ -1185,16 +1185,17 @@
       }, 0);
     }
 
-    function assignSettleTargets() {
+    let settleUsedFallback = false;
+
+    function assignSettleTargets(opts) {
+      const keepProgress = !!(opts && opts.keepProgress);
       // Prefer already-cached live seats; otherwise silhouette — never block RAF
       // on a fresh heavy mesh walk at the settle boundary.
-      let targets =
-        liveTargets && liveTargets.length >= 80
-          ? liveTargets
-          : sampleFallbackCakeTargets();
+      const haveLive = liveTargets && liveTargets.length >= 80;
+      let targets = haveLive ? liveTargets : sampleFallbackCakeTargets();
       if (!targets || targets.length < 40) targets = sampleFallbackCakeTargets();
       if (!targets || targets.length < 40) return false;
-      warmLiveTargetsAsync();
+      if (!haveLive) warmLiveTargetsAsync();
       // Widest (lowest) tier first, then sweep up; lead takes TOP last glint.
       const sorted = targets.slice().sort((a, b) => a.wy - b.wy || a.x - b.x);
       const top = targets.reduce((p, c) => (c.wy > p.wy ? c : p), targets[0]);
@@ -1207,12 +1208,15 @@
       for (let i = 0; i < n; i++) {
         const s = actors[i];
         const seat = seats[i];
+        // On live retarget mid-settle, retarget from current position so motion stays continuous.
         s.fromX = s.x;
         s.fromY = s.y;
         s.tx = seat.x;
         s.ty = seat.y;
-        s.delay = (i / Math.max(1, n - 1)) * 0.72;
-        s.settled = false;
+        if (!keepProgress) {
+          s.delay = (i / Math.max(1, n - 1)) * 0.72;
+          s.settled = false;
+        }
         // Gold + diamond glints pick up cake warmth
         if (i % 5 === 0) {
           s.diamond = true;
@@ -1227,14 +1231,20 @@
         leadStar.fromY = leadStar.y;
         leadStar.tx = top.x;
         leadStar.ty = top.y;
-        leadStar.delay = 0.82;
-        leadStar.settled = false;
+        if (!keepProgress) {
+          // Start late enough to read as “last glint”, early enough to actually arrive
+          leadStar.delay = 0.58;
+          leadStar.settled = false;
+        }
         leadStar.diamond = true;
         leadStar.brightness = 96;
       }
+      settleUsedFallback = !haveLive;
       settleAssigned = true;
-      settleStart = performance.now();
-      motionElapsed = 0;
+      if (!keepProgress) {
+        settleStart = performance.now();
+        motionElapsed = 0;
+      }
       return true;
     }
 
@@ -1266,6 +1276,13 @@
       }
       const elapsed = motionElapsed * 1000;
       const uAll = Math.min(1, elapsed / SETTLE_MS);
+      // If we started on silhouette seats, snap destinations to live mesh once ready (early only).
+      if (settleUsedFallback && uAll < 0.28 && cakeReady) {
+        warmLiveTargetsAsync();
+        if (liveTargets && liveTargets.length >= 80) {
+          assignSettleTargets({ keepProgress: true });
+        }
+      }
       // Soft continue spin while early stars peel off
       if (uAll < 0.45) galaxySpin += dt * 0.28;
 
@@ -1305,15 +1322,23 @@
 
       const settledN = skyStars.filter((s) => s.settled).length;
       const need = Math.max(1, Math.min(40, (skyStars.length * 0.3) | 0));
-      const leadDone = !leadStar || leadStar.settled || uAll > 0.98;
+      const leadDone = !leadStar || leadStar.settled;
       const enough = skyStars.length === 0 || settledN >= need || uAll > 0.96;
-      const minShow = SETTLE_MS * 0.7;
+      const minShow = SETTLE_MS * 0.78;
+      // Prefer waiting until the lead star actually seats on the top glint.
       if (elapsed >= minShow && settleFrames >= 12 && leadDone && enough && cakeReady) {
         finishHandoff("settle-done");
       } else if (
         cakeReady &&
-        (elapsed > SETTLE_MS + 2500 || (wall * 1000 > SETTLE_MS + 4000 && settleFrames >= 8))
+        leadDone &&
+        (elapsed > SETTLE_MS + 1800 || (wall * 1000 > SETTLE_MS + 3500 && settleFrames >= 8))
       ) {
+        finishHandoff("settle-done");
+      } else if (
+        cakeReady &&
+        (elapsed > SETTLE_MS + 4500 || (wall * 1000 > SETTLE_MS + 7000 && settleFrames >= 10))
+      ) {
+        // Hard overtime — don’t leave the gate up forever on stuck lead
         finishHandoff("settle-done");
       }
     }
@@ -1330,22 +1355,29 @@
       ctx.save();
       ctx.translate(s.x, s.y);
       if (s.isLead) {
-        // Bright lead core + halo so it reads as ONE star, not just a trail
-        ctx.globalAlpha = a * 0.35;
-        ctx.fillStyle = `hsla(${hue}, 90%, 92%, 1)`;
+        // Warm gold bloom + bright diamond core (avoid grey translucent disc)
+        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, size * 2.4);
+        g.addColorStop(0, `hsla(${hue}, 95%, 96%, ${a})`);
+        g.addColorStop(0.35, `hsla(${hue}, 90%, 78%, ${a * 0.55})`);
+        g.addColorStop(1, `hsla(${hue}, 85%, 60%, 0)`);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = g;
         ctx.beginPath();
-        ctx.arc(0, 0, size * 2.8, 0, Math.PI * 2);
+        ctx.arc(0, 0, size * 2.4, 0, Math.PI * 2);
         ctx.fill();
         ctx.globalAlpha = a;
         ctx.fillStyle = `hsla(${hue}, 95%, 96%, 1)`;
         drawDiamond(0, 0, size * 1.35);
-        ctx.globalAlpha = a * 0.9;
+        ctx.fill();
+        ctx.globalAlpha = Math.min(1, a * 1.05);
         ctx.fillStyle = "#fffef8";
         drawDiamond(0, 0, size * 0.55);
+        ctx.fill();
       } else if (s.diamond) {
         ctx.globalAlpha = a;
         ctx.fillStyle = `hsla(${hue}, 90%, ${Math.min(96, br + 8)}%, 1)`;
         drawDiamond(0, 0, size * 1.1);
+        ctx.fill();
       } else {
         // Simple discs — reliable + visible as the galaxy fills in
         ctx.globalAlpha = a;
@@ -1555,6 +1587,7 @@
       }
       // Fading firework remnants during words
       if (phase === "words") {
+        ctx.globalCompositeOperation = "lighter";
         for (const p of particles) drawParticle(p);
         for (const sp of sparks) {
           ctx.globalAlpha = sp.alpha * 0.5;
@@ -1564,10 +1597,14 @@
           ctx.fill();
         }
         ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
       }
+      // Additive blend so the lead star + trail read as one bright spark
+      ctx.globalCompositeOperation = "lighter";
       drawTrail();
       for (const s of skyStars) drawSparklePoint(s);
       if (leadStar) drawSparklePoint(leadStar);
+      ctx.globalCompositeOperation = "source-over";
     }
 
     function onActivate() {
@@ -1890,8 +1927,12 @@
       const still = [];
       for (const p of particles) {
         if (p.alpha > 0) still.push(p);
-        else if (p.y < H * 0.72 && (p.sparkle || p.shape === "star" || p.shape === "diamond")) {
-          pinSkyStar(p, false);
+        else if (
+          skyStars.length < MAX_SKY &&
+          p.y < H * 0.72 &&
+          (p.sparkle || p.shape === "star" || p.shape === "diamond")
+        ) {
+          skyStars.push(pinSkyStar(p));
         }
       }
       particles = still;
@@ -1907,7 +1948,9 @@
       const liveSparks = [];
       for (const s of sparks) {
         if (s.alpha > 0) liveSparks.push(s);
-        else if (s.y < H * 0.75) pinSkyStar(s, false);
+        else if (skyStars.length < MAX_SKY && s.y < H * 0.75) {
+          skyStars.push(pinSkyStar(s));
+        }
       }
       sparks = liveSparks;
       // Sky leftovers stay still — no drift/shake while fireworks finish.
