@@ -2,16 +2,23 @@
  * Birthday intro gate — intense multi-variant fireworks (Sparkle-style:
  * https://www.sparkle.graphics/guide/fireworks.html) + pact copy.
  * Audio: CC0 sample launch whistle → boom (synth fallback). See assets/sfx/CREDITS.txt.
- * Exit: Milky Way / star-river swirl → circle → cake (intro-only; cake stays v3).
- * Runs before the R3F cake bundle so the display gets a full frame budget.
+ * Sequence (intro-only; cake stays v3):
+ *   1) fireworks shoot up
+ *   2) some sparkle points stay as sky stars (same sparkle look)
+ *   3) sky → Milky Way tornado/nebula (formwork-nebula spiral math)
+ *   4) from bottom, stars spiral in circles → cake silhouette → hold → main
  * Cake scene stays on birthday-cake-v3 baseline (?v=116 scripts).
  */
 (function () {
   function boot() {
     const FADE_MS = 1200;
     const HINT_MS = 7000;
-    const TOTAL_MS = 11000;
-    const RIVER_MS = 2800;
+    const TOTAL_MS = 10000;
+    const LINGER_MS = 1600;
+    const NEBULA_MS = 3400;
+    const SPIRAL_MS = 4200;
+    const HOLD_MS = 1800;
+    const MAX_SKY = 420;
     const SFX_BASE = "./assets/sfx/";
     const SFX_WHISTLE = SFX_BASE + "whistle.mp3";
     const SFX_BOOMS = [
@@ -304,14 +311,17 @@
     let finished = false;
     let hintShown = false;
     let enterArmed = false; // first gesture unlocks audio only; second enters cake
-    let phase = "show"; // show | river | leaving
+    let phase = "show"; // show | linger | nebula | spiral | hold | leaving
     let raf = 0;
     let spawnAcc = 0;
     let rockets = [];
     let particles = [];
     let sparks = [];
-    let riverStars = [];
-    let riverStart = 0;
+    let skyStars = []; // lingering firework sparkles that stay in the sky
+    let galaxy = []; // milky-way / tornado field
+    let cakeStars = []; // spiral-from-bottom → cake silhouette
+    let phaseStart = 0;
+    let seqNow = 0;
     let variantCursor = 0;
 
     function between(a, b) {
@@ -641,102 +651,294 @@
       return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
     }
 
-    /** Build Milky Way / star-river field (formwork-nebula spiral math → 2D). */
-    function buildStarRiver() {
-      const count = W < 720 ? 2400 : 5200;
-      const branches = 4;
-      const R = Math.min(W, H) * 0.48;
-      const ringR = Math.min(W, H) * 0.22;
-      const cx = W * 0.5;
-      const cy = H * 0.48;
-      const insideHue = 42;
-      const outsideHue = 225;
-      riverStars = [];
+    function easeOutCubic(t) {
+      return 1 - Math.pow(1 - t, 3);
+    }
 
-      // Seed a few living firework particles into the river
-      for (let i = 0; i < particles.length && i < 180; i++) {
-        const p = particles[i];
-        const dx = p.x - cx;
-        const dy = p.y - cy;
-        const radius = Math.min(R, Math.hypot(dx, dy) || between(R * 0.15, R));
-        const ang = Math.atan2(dy, dx);
-        riverStars.push({
-          branchAng: ang,
-          radius0: radius,
-          ringR: ringR + between(-10, 10),
-          ringAng: ang + between(-0.2, 0.2),
-          hue: p.hue,
-          size: between(0.9, 2.2),
-          tw: Math.random() * Math.PI * 2,
-          x: p.x,
-          y: p.y,
+    /** Pin a firework sparkle as a lasting sky star (same sparkle look). */
+    function pinSkyStar(src, force) {
+      if (skyStars.length >= MAX_SKY) return false;
+      if (!force && Math.random() > 0.22) return false;
+      const shape = src.shape || (src.sparkle ? "star" : "circle");
+      skyStars.push({
+        x: src.x,
+        y: src.y,
+        hue: src.hue,
+        brightness: src.brightness != null ? src.brightness : between(60, 90),
+        size: src.lineWidth != null ? src.lineWidth * 0.9 : src.size || between(1.2, 2.4),
+        shape: shape === "line" ? "star" : shape,
+        sparkle: true,
+        tw: Math.random() * 1000,
+        alpha: Math.max(0.55, Math.min(1, src.alpha || 0.9)),
+        drift: between(-0.12, 0.12),
+      });
+      return true;
+    }
+
+    function harvestSkyFromField(forceMore) {
+      const keep = [];
+      for (const p of particles) {
+        const brightEnough = p.alpha > 0.18 && p.y < H * 0.78;
+        if (brightEnough && pinSkyStar(p, forceMore && Math.random() < 0.45)) {
+          /* harvested */
+        } else if (p.alpha > 0.05) {
+          keep.push(p);
+        }
+      }
+      particles = keep;
+      for (const s of sparks) {
+        if (s.alpha > 0.25 && s.y < H * 0.85) pinSkyStar(s, forceMore && Math.random() < 0.35);
+      }
+      // Seed a few quiet sky sparkles if harvest was thin
+      while (skyStars.length < Math.min(90, MAX_SKY * 0.25)) {
+        skyStars.push({
+          x: between(W * 0.05, W * 0.95),
+          y: between(H * 0.05, H * 0.55),
+          hue: between(35, 55) + (Math.random() < 0.35 ? between(180, 230) : 0),
+          brightness: between(70, 95),
+          size: between(1.1, 2.2),
+          shape: Math.random() < 0.55 ? "star" : "diamond",
+          sparkle: true,
+          tw: Math.random() * 1000,
+          alpha: between(0.45, 0.85),
+          drift: between(-0.1, 0.1),
         });
       }
+    }
 
-      for (let i = riverStars.length; i < count; i++) {
+    /** formwork-nebula spiral + tornado vertical stretch. */
+    function buildGalaxy() {
+      const count = W < 720 ? 2800 : 6200;
+      const branches = 4;
+      const R = Math.min(W, H) * 0.52;
+      const cx = W * 0.5;
+      const cy = H * 0.42;
+      const insideHue = 38;
+      const outsideHue = 228;
+      galaxy = [];
+      for (let i = 0; i < count; i++) {
         const radius = Math.pow(Math.random(), 1.35) * R;
         const branch = ((i % branches) / branches) * Math.PI * 2;
         const spin = radius * 0.95;
-        const rx = Math.pow(Math.random(), 2.4) * (Math.random() < 0.5 ? 1 : -1) * 0.38 * radius;
-        const ry = Math.pow(Math.random(), 2.4) * (Math.random() < 0.5 ? 1 : -1) * 0.22 * radius;
-        const ang = branch + spin;
+        const rx = Math.pow(Math.random(), 2.5) * (Math.random() < 0.5 ? 1 : -1) * 0.4 * radius;
+        const ry = Math.pow(Math.random(), 2.5) * (Math.random() < 0.5 ? 1 : -1) * 0.55 * radius;
         const t = radius / R;
-        const hue = insideHue + (outsideHue - insideHue) * t + between(-12, 12);
-        riverStars.push({
-          branchAng: ang,
+        galaxy.push({
+          branchAng: branch + spin,
           radius0: radius,
           jitterX: rx,
           jitterY: ry,
-          ringR: ringR + between(-14, 14) * (0.35 + t * 0.65),
-          ringAng: ((i / count) * Math.PI * 2) + between(-0.04, 0.04),
-          hue,
-          size: between(0.55, 1.85) * (1.15 - t * 0.35),
+          hue: insideHue + (outsideHue - insideHue) * t + between(-14, 14),
+          size: between(0.5, 1.7) * (1.2 - t * 0.4),
           tw: Math.random() * Math.PI * 2,
-          x: cx + Math.cos(ang) * radius + rx,
-          y: cy + Math.sin(ang) * radius * 0.62 + ry,
+          tornado: between(0.55, 1.35),
+          x: cx + Math.cos(branch + spin) * radius + rx,
+          y: cy + Math.sin(branch + spin) * radius * 0.55 + ry,
         });
       }
-      particles.length = 0;
-      sparks.length = 0;
-      rockets.length = 0;
-    }
-
-    function updateStarRiver(u) {
-      const cx = W * 0.5;
-      const cy = H * 0.48;
-      // 0–0.42 swirl arms; 0.42–0.82 collapse to circle; 0.82–1 brighten/contract
-      const swirlU = Math.min(1, u / 0.42);
-      const morphU = u < 0.42 ? 0 : Math.min(1, (u - 0.42) / 0.4);
-      const finU = u < 0.82 ? 0 : Math.min(1, (u - 0.82) / 0.18);
-      const spinExtra = swirlU * 2.8 + morphU * 1.4;
-      const morph = easeInOut(morphU);
-      const shrink = 1 - finU * 0.28;
-
-      for (const s of riverStars) {
-        const spiralAng = s.branchAng + spinExtra * (0.55 + s.radius0 / (Math.min(W, H) * 0.5));
-        const spiralR = s.radius0 * (1 - morph * 0.15);
-        const sx = cx + Math.cos(spiralAng) * spiralR + (s.jitterX || 0) * (1 - morph);
-        const sy = cy + Math.sin(spiralAng) * spiralR * 0.62 + (s.jitterY || 0) * (1 - morph);
-        const rx = cx + Math.cos(s.ringAng + spinExtra * 0.35) * s.ringR * shrink;
-        const ry = cy + Math.sin(s.ringAng + spinExtra * 0.35) * s.ringR * shrink;
-        s.x = sx + (rx - sx) * morph;
-        s.y = sy + (ry - sy) * morph;
-        s.alpha = 0.35 + swirlU * 0.35 + morph * 0.25 + finU * 0.2;
-        s.drawSize = s.size * (1 + finU * 0.55);
-        s.twinkle = 0.65 + 0.35 * Math.sin(s.tw + u * 14);
+      // Pull lingering sky stars into the swirl gently (keep sparkle identity)
+      for (const s of skyStars) {
+        const dx = s.x - cx;
+        const dy = s.y - cy;
+        s.radius0 = Math.min(R, Math.hypot(dx, dy) || between(R * 0.2, R * 0.7));
+        s.branchAng = Math.atan2(dy, dx);
+        s.tornado = between(0.8, 1.2);
       }
     }
 
-    function drawStarRiver() {
-      ctx.globalCompositeOperation = "lighter";
-      for (const s of riverStars) {
-        const a = (s.alpha || 0.7) * (s.twinkle || 1);
-        const sz = s.drawSize || s.size;
+    function cakeTargets() {
+      // Clear stacked tier rings ≈ cake silhouette (edge-weighted for readable outline)
+      const cx = W * 0.5;
+      const baseY = H * 0.76;
+      const scale = Math.min(W, H);
+      const tiers = [
+        { y: baseY, r: scale * 0.22, h: scale * 0.05, n: 480, edge: 0.82 },
+        { y: baseY - scale * 0.075, r: scale * 0.17, h: scale * 0.045, n: 400, edge: 0.8 },
+        { y: baseY - scale * 0.14, r: scale * 0.125, h: scale * 0.04, n: 320, edge: 0.78 },
+        { y: baseY - scale * 0.195, r: scale * 0.08, h: scale * 0.035, n: 240, edge: 0.75 },
+        { y: baseY - scale * 0.25, r: scale * 0.028, h: scale * 0.07, n: 160, edge: 0.55 }, // candles
+      ];
+      const pts = [];
+      // Plate ring under cake
+      for (let i = 0; i < 220; i++) {
+        const a = (i / 220) * Math.PI * 2;
+        const rr = scale * 0.245 * (0.92 + Math.random() * 0.08);
+        pts.push({
+          tx: cx + Math.cos(a) * rr,
+          ty: baseY + scale * 0.018 + Math.sin(a) * scale * 0.012,
+          hue: between(45, 58),
+          plate: true,
+        });
+      }
+      for (const tier of tiers) {
+        for (let i = 0; i < tier.n; i++) {
+          const a = (i / tier.n) * Math.PI * 2 + between(-0.015, 0.015);
+          const onEdge = Math.random() < tier.edge;
+          const rr = onEdge
+            ? tier.r * (0.9 + Math.random() * 0.1)
+            : tier.r * Math.sqrt(Math.random()) * 0.85;
+          pts.push({
+            tx: cx + Math.cos(a) * rr,
+            ty: tier.y - Math.random() * tier.h,
+            hue: between(36, 52) + (Math.random() < 0.12 ? between(190, 220) : 0),
+          });
+        }
+      }
+      return pts;
+    }
+
+    function buildCakeSpiral() {
+      const targets = cakeTargets();
+      const pool = [];
+      for (const g of galaxy) pool.push(g);
+      for (const s of skyStars) pool.push(s);
+      cakeStars = [];
+      const n = Math.min(targets.length, W < 720 ? 1300 : 2100);
+      for (let i = 0; i < n; i++) {
+        const tgt = targets[i % targets.length];
+        const src = pool[i % Math.max(1, pool.length)] || {};
+        const startAng = between(0, Math.PI * 2);
+        // Stagger starts along the bottom so rising spirals read as circles from below
+        const lane = i / n;
+        const startY = H + between(40, H * 0.35) + (i % 7) * 18;
+        const startX = W * (0.08 + lane * 0.84);
+        cakeStars.push({
+          x: startX,
+          y: startY,
+          startX,
+          startY,
+          ang: startAng,
+          orbit: between(Math.min(W, H) * 0.12, Math.min(W, H) * 0.48),
+          rise: 0.25 + (i % 10) * 0.07,
+          spins: between(3.2, 5.8),
+          delay: ((i % 24) / 24) * 0.28,
+          tx: tgt.tx,
+          ty: tgt.ty,
+          hue: src.hue != null ? src.hue : tgt.hue,
+          size: src.size != null ? Math.max(0.75, src.size * 1.05) : between(0.9, 2.0),
+          shape: src.shape || (Math.random() < 0.45 ? "star" : "circle"),
+          sparkle: true,
+          tw: Math.random() * 1000,
+          alpha: 0.95,
+        });
+      }
+      galaxy = [];
+    }
+
+    function updateSkyStars(dt) {
+      for (const s of skyStars) {
+        s.tw += dt;
+        s.x += s.drift * dt * 0.35;
+        s.y += Math.sin((s.tw + s.x) * 0.02) * 0.08 * dt;
+      }
+    }
+
+    function drawSparklePoint(s, tScale) {
+      const blink = s.sparkle && s.tw % 5 < 2.4;
+      const a = (s.alpha != null ? s.alpha : 0.85) * (blink ? 1 : 0.72);
+      const size = (s.size || 1.4) * (tScale || 1);
+      const bright = s.brightness != null ? s.brightness : 78;
+      const color = `hsla(${s.hue},100%,${bright}%,${a})`;
+      if (s.shape === "star") {
+        drawStar(s.x, s.y, size * 0.95, 4, s.tw * 0.12);
+        ctx.fillStyle = `hsla(${s.hue},55%,${Math.min(bright + 12, 100)}%,${a})`;
+        ctx.fill();
+      } else if (s.shape === "diamond") {
+        drawDiamond(s.x, s.y, size * 0.85);
+        ctx.fillStyle = color;
+        ctx.fill();
+      } else {
         ctx.beginPath();
-        ctx.arc(s.x, s.y, sz, 0, Math.PI * 2);
-        ctx.fillStyle = `hsla(${s.hue}, 92%, ${68 + (s.twinkle || 0) * 18}%, ${a})`;
+        ctx.arc(s.x, s.y, size * 0.55, 0, Math.PI * 2);
+        ctx.fillStyle = color;
         ctx.fill();
       }
+      if (blink) {
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, size * 0.95, 0, Math.PI * 2);
+        ctx.fillStyle = `hsla(${s.hue},30%,96%,${a * 0.85})`;
+        ctx.fill();
+      }
+    }
+
+    function updateNebula(u) {
+      const cx = W * 0.5;
+      const cy = H * 0.42;
+      const spin = u * 5.5;
+      // Tornado: tighten radius + stretch vertically while spinning
+      const tighten = 1 - easeInOut(u) * 0.22;
+      const stretch = 0.55 + easeInOut(u) * 0.85;
+      for (const g of galaxy) {
+        const ang = g.branchAng + spin * g.tornado * (0.45 + g.radius0 / (Math.min(W, H) * 0.55));
+        const r = g.radius0 * tighten;
+        g.x = cx + Math.cos(ang) * r + g.jitterX * (1 - u * 0.7);
+        g.y = cy + Math.sin(ang) * r * stretch * 0.42 + g.jitterY * (1 - u * 0.5);
+        // funnel upward feel
+        g.y -= easeInOut(u) * (H * 0.06) * (1 - g.radius0 / (Math.min(W, H) * 0.52));
+        g.alpha = 0.4 + u * 0.45;
+        g.twinkle = 0.6 + 0.4 * Math.sin(g.tw + u * 16);
+      }
+      for (const s of skyStars) {
+        if (s.radius0 == null) continue;
+        const ang = s.branchAng + spin * (s.tornado || 1) * 0.7;
+        const r = s.radius0 * (1 - easeInOut(u) * 0.18);
+        const tx = cx + Math.cos(ang) * r;
+        const ty = cy + Math.sin(ang) * r * stretch * 0.4;
+        s.x += (tx - s.x) * 0.08;
+        s.y += (ty - s.y) * 0.08;
+        s.tw += 1;
+      }
+    }
+
+    function drawNebula() {
+      // Soft nebula wash
+      const g = ctx.createRadialGradient(W * 0.5, H * 0.42, 6, W * 0.5, H * 0.42, Math.min(W, H) * 0.58);
+      g.addColorStop(0, "rgba(255, 214, 140, 0.18)");
+      g.addColorStop(0.4, "rgba(90, 110, 220, 0.1)");
+      g.addColorStop(1, "rgba(7, 11, 24, 0)");
+      ctx.globalCompositeOperation = "source-over";
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = "lighter";
+      for (const s of galaxy) {
+        const a = (s.alpha || 0.7) * (s.twinkle || 1);
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
+        ctx.fillStyle = `hsla(${s.hue},92%,${66 + (s.twinkle || 0) * 20}%,${a})`;
+        ctx.fill();
+      }
+    }
+
+    function updateCakeSpiral(u) {
+      const e = Math.min(1, u);
+      const cx = W * 0.5;
+      for (const s of cakeStars) {
+        const local = Math.max(0, Math.min(1, (e - (s.delay || 0)) / (1 - (s.delay || 0) * 0.85)));
+        const travel = easeOutCubic(local);
+        // Phase A: wide circular spiral rising from bottom; Phase B: settle onto cake tiers
+        const spiralU = Math.min(1, travel / 0.7);
+        const settleU = travel < 0.7 ? 0 : easeInOut((travel - 0.7) / 0.3);
+        const ang = s.ang + spiralU * Math.PI * 2 * s.spins;
+        const orbit = s.orbit * (1 - spiralU * 0.78);
+        const yFrom = s.startY != null ? s.startY : H * 1.1;
+        const yRise = yFrom + (s.ty - 40 - yFrom) * spiralU;
+        const sx = cx + Math.cos(ang) * orbit;
+        const sy = yRise + Math.sin(ang) * orbit * 0.2 * (1 - spiralU);
+        s.x = sx + (s.tx - sx) * settleU;
+        s.y = sy + (s.ty - sy) * settleU;
+        s.alpha = 0.5 + travel * 0.5;
+        s.tw += 1;
+      }
+      for (const s of skyStars) {
+        s.alpha = Math.max(0.04, (s.alpha || 0.8) * (1 - easeInOut(e) * 0.9));
+        s.tw += 1;
+      }
+    }
+
+    function drawCakeSpiral() {
+      ctx.globalCompositeOperation = "lighter";
+      for (const s of skyStars) drawSparklePoint(s, 0.85);
+      for (const s of cakeStars) drawSparklePoint(s, 1);
       ctx.globalCompositeOperation = "source-over";
     }
 
@@ -747,7 +949,7 @@
       alive = false;
       if (raf) cancelAnimationFrame(raf);
       root.style.pointerEvents = "none";
-      // Mount cake under the final ring, then fade the gate away.
+      // Mount cake under the silhouette, hold a beat, then fade the gate.
       loadCakeBundle();
       window.setTimeout(() => {
         root.style.opacity = "0";
@@ -760,7 +962,7 @@
             masterGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
           }
         } catch (_) {}
-      }, 420);
+      }, 520);
       window.setTimeout(() => {
         try {
           root.remove();
@@ -768,32 +970,120 @@
         try {
           if (audioCtx) audioCtx.close();
         } catch (_) {}
-      }, FADE_MS + 500);
+      }, FADE_MS + 600);
     }
 
-    /** Intro exit: star-river swirl → circle, then cake. */
-    function beginExit() {
-      if (finished || phase !== "show") return;
-      for (const r of rockets) {
-        if (r.voice && r.voice.stop) r.voice.stop();
-        r.alive = false;
-      }
-      header.style.transition = "opacity 0.7s ease";
-      header.style.opacity = "0";
-      skip.style.opacity = "0";
-      skip.style.pointerEvents = "none";
+    function setPhase(next) {
+      phase = next;
+      phaseStart = performance.now();
+    }
 
-      if (reduce) {
-        leaveToCake();
+    /** After fireworks: linger sparkles → Milky Way tornado → bottom spiral → cake. */
+    function beginExit() {
+      if (finished || (phase !== "show" && phase !== "linger")) return;
+      if (phase === "show") {
+        for (const r of rockets) {
+          if (r.voice && r.voice.stop) r.voice.stop();
+          r.alive = false;
+        }
+        rockets = [];
+        header.style.transition = "opacity 0.85s ease";
+        header.style.opacity = "0";
+        skip.style.opacity = "0";
+        skip.style.pointerEvents = "none";
+
+        if (reduce) {
+          leaveToCake();
+          return;
+        }
+
+        harvestSkyFromField(true);
+        setPhase("linger");
+        if (raf) cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(loop);
         return;
       }
+    }
 
-      phase = "river";
-      riverStart = performance.now();
-      buildStarRiver();
-      // Restart the frame loop so the river phase always paints (even if show loop stalled).
-      if (raf) cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(loop);
+    function advanceSequence(now) {
+      const elapsed = now - phaseStart;
+      if (phase === "linger") {
+        updateSkyStars(1);
+        // Let residual bursts fade while sky sparkles hold
+        if (elapsed > LINGER_MS * 0.35) harvestSkyFromField(false);
+        particles = particles.filter((p) => {
+          p.alpha -= 0.012;
+          return p.alpha > 0.04;
+        });
+        sparks = sparks.filter((s) => {
+          s.alpha -= 0.02;
+          return s.alpha > 0.04;
+        });
+        if (elapsed >= LINGER_MS) {
+          buildGalaxy();
+          setPhase("nebula");
+        }
+        return;
+      }
+      if (phase === "nebula") {
+        const u = Math.min(1, elapsed / NEBULA_MS);
+        updateNebula(u);
+        if (u >= 1) {
+          buildCakeSpiral();
+          setPhase("spiral");
+        }
+        return;
+      }
+      if (phase === "spiral") {
+        const u = Math.min(1, elapsed / SPIRAL_MS);
+        updateCakeSpiral(u);
+        if (u >= 1) setPhase("hold");
+        return;
+      }
+      if (phase === "hold") {
+        for (const s of cakeStars) s.tw += 1;
+        for (const s of skyStars) {
+          s.alpha = Math.max(0.04, (s.alpha || 0.2) * 0.985);
+          s.tw += 1;
+        }
+        if (elapsed >= HOLD_MS) leaveToCake();
+      }
+    }
+
+    function drawSequence() {
+      ctx.globalCompositeOperation = "source-over";
+      ctx.fillStyle = "#070b18";
+      ctx.fillRect(0, 0, W, H);
+
+      if (phase === "linger") {
+        ctx.globalCompositeOperation = "lighter";
+        for (const p of particles) drawParticle(p);
+        for (const s of sparks) {
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
+          ctx.fillStyle = `hsla(${s.hue},100%,78%,${s.alpha})`;
+          ctx.fill();
+        }
+        for (const s of skyStars) drawSparklePoint(s, 1);
+        ctx.globalCompositeOperation = "source-over";
+        return;
+      }
+      if (phase === "nebula") {
+        drawNebula();
+        ctx.globalCompositeOperation = "lighter";
+        for (const s of skyStars) drawSparklePoint(s, 1);
+        ctx.globalCompositeOperation = "source-over";
+        return;
+      }
+      if (phase === "spiral" || phase === "hold") {
+        // Warm plate glow under forming cake
+        const glow = ctx.createRadialGradient(W * 0.5, H * 0.72, 4, W * 0.5, H * 0.72, Math.min(W, H) * 0.28);
+        glow.addColorStop(0, "rgba(255, 210, 130, 0.16)");
+        glow.addColorStop(1, "rgba(7, 11, 24, 0)");
+        ctx.fillStyle = glow;
+        ctx.fillRect(0, 0, W, H);
+        drawCakeSpiral();
+      }
     }
 
     function showHint() {
@@ -806,7 +1096,7 @@
       unlockAudio();
       if (finished || phase !== "show") return;
       // First click: unlock whistle→boom audio and keep watching the show.
-      // Second click (after arming): enter via star-river → cake.
+      // Second click (after arming): start linger → nebula → spiral → cake.
       if (!enterArmed) {
         enterArmed = true;
         showHint();
@@ -1126,7 +1416,14 @@
         }
       }
       particles.push(...newParticles);
-      particles = particles.filter((p) => p.alpha > 0);
+      const still = [];
+      for (const p of particles) {
+        if (p.alpha > 0) still.push(p);
+        else if (p.y < H * 0.72 && (p.sparkle || p.shape === "star" || p.shape === "diamond")) {
+          pinSkyStar(p, false);
+        }
+      }
+      particles = still;
 
       for (const s of sparks) {
         s.vx *= Math.pow(0.94, dt);
@@ -1136,7 +1433,13 @@
         s.y += s.vy * dt;
         s.alpha -= s.decay * dt;
       }
-      sparks = sparks.filter((s) => s.alpha > 0);
+      const liveSparks = [];
+      for (const s of sparks) {
+        if (s.alpha > 0) liveSparks.push(s);
+        else if (s.y < H * 0.75) pinSkyStar(s, false);
+      }
+      sparks = liveSparks;
+      updateSkyStars(dt);
     }
 
     function drawParticle(p) {
@@ -1229,29 +1532,21 @@
         ctx.fill();
       }
 
+      // Lingering firework sparkles that stay as sky stars
+      for (const s of skyStars) drawSparklePoint(s, 1);
+
       ctx.globalCompositeOperation = "source-over";
     }
 
     let last = 0;
     function loop(now) {
-      if (!alive && phase !== "river") return;
-      if (phase === "river") {
-        const u = Math.min(1, (now - riverStart) / RIVER_MS);
-        updateStarRiver(u);
-        ctx.fillStyle = "#070b18";
-        ctx.fillRect(0, 0, W, H);
-        // Soft nebula wash while swirling
-        const g = ctx.createRadialGradient(W * 0.5, H * 0.48, 8, W * 0.5, H * 0.48, Math.min(W, H) * 0.55);
-        g.addColorStop(0, "rgba(255, 214, 140, 0.16)");
-        g.addColorStop(0.45, "rgba(90, 110, 220, 0.08)");
-        g.addColorStop(1, "rgba(7, 11, 24, 0)");
-        ctx.fillStyle = g;
-        ctx.fillRect(0, 0, W, H);
-        drawStarRiver();
-        if (u >= 1) {
-          leaveToCake();
-          return;
-        }
+      seqNow = now;
+      if (phase === "leaving") return;
+      if (phase !== "show") {
+        if (!alive && phase === "leaving") return;
+        advanceSequence(now);
+        if (phase === "leaving") return;
+        drawSequence();
         raf = requestAnimationFrame(loop);
         return;
       }
