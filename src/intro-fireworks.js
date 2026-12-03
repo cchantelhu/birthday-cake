@@ -22,8 +22,10 @@
     const LINE_MOVE_MS = 900;
     const GALAXY_GROW_MS = 5200;
     const SETTLE_MS = 7200;
-    const IGNITE_MS = 2100;
+    const IGNITE_MS = 2000;
     const CANDLE_HOLD_MS = 400;
+    const LEAD_SPEED = 78; // px/s — constant along the journey spline
+    const LEAD_APPROACH_ARC = 0.12; // final arc fraction eases toward candle
     const MAX_SKY = 680;
     const MAX_TRAIL = 96;
     const HANDOFF_WATCHDOG_MS = 120000;
@@ -279,14 +281,25 @@
     handoffStyle.id = "intro-handoff-style";
     handoffStyle.textContent =
       "html.intro-cake-warming #root canvas{filter:brightness(0.11) saturate(0.35)!important;transition:filter 1.8s ease!important;}" +
-      "html.intro-cake-dimming #root canvas{filter:brightness(var(--intro-cake-bright,0.14)) saturate(0.42)!important;}" +
-      "html.intro-cake-igniting #root canvas{filter:brightness(var(--intro-cake-bright,0.85)) saturate(0.92)!important;}" +
+      "html.intro-cake-dimming #root canvas{filter:brightness(var(--intro-cake-bright,0.08)) saturate(0.32)!important;}" +
+      "html.intro-cake-igniting #root canvas{" +
+      "filter:brightness(calc(0.1 + var(--intro-lit-frac,0) * 0.92)) saturate(calc(0.35 + var(--intro-lit-frac,0) * 0.62))!important;" +
+      "-webkit-mask-image:linear-gradient(to bottom,#fff 0%,#fff calc(var(--intro-lit-pct,0%) - 2%),#bbb var(--intro-lit-pct,0%),#444 100%);" +
+      "mask-image:linear-gradient(to bottom,#fff 0%,#fff calc(var(--intro-lit-pct,0%) - 2%),#bbb var(--intro-lit-pct,0%),#444 100%);}" +
       "html.intro-cake-warming #root button," +
+      "html.intro-cake-warming #root h1," +
       "html.intro-cake-warming #root .absolute.pointer-events-none," +
       "html.intro-cake-warming #root [class*='z-10']," +
       "html.intro-cake-warming .island-accent{" +
       "opacity:0!important;visibility:hidden!important;pointer-events:none!important;}" +
+      "html.intro-cake-dimming #root button," +
+      "html.intro-cake-dimming #root h1," +
+      "html.intro-cake-dimming #root .absolute.pointer-events-none," +
+      "html.intro-cake-dimming #root [class*='z-10']," +
+      "html.intro-cake-dimming .island-accent{" +
+      "opacity:0!important;visibility:hidden!important;pointer-events:none!important;}" +
       "html.intro-cake-igniting #root button," +
+      "html.intro-cake-igniting #root h1," +
       "html.intro-cake-igniting #root .absolute.pointer-events-none," +
       "html.intro-cake-igniting #root [class*='z-10']," +
       "html.intro-cake-igniting .island-accent{" +
@@ -369,9 +382,10 @@
     let variantCursor = 0;
   // show → words → galaxy → settle → ignite → leaving
     let motionPath = [];
-    let pathProgress = 0;
-    let pathProgressStart = 0;
-    let pathPhase = "words";
+    let pathTable = [];
+    let pathTotalArc = 1;
+    let leadArc = 0;
+    let leadArcAtResize = 0;
     let igniteFlash = 0;
     let igniteProgress = 0;
     let candleTip = null;
@@ -913,9 +927,9 @@
       document.documentElement.classList.add("intro-cake-igniting");
       document.documentElement.classList.remove("intro-cake-dimming");
       const hold = CANDLE_HOLD_MS / IGNITE_MS;
-      const spread = Math.min(1, Math.max(0, (t - hold) / (1 - hold)));
-      const bright = 0.14 + spread * 0.92;
-      document.documentElement.style.setProperty("--intro-cake-bright", bright.toFixed(3));
+      const spread = t <= hold ? 0 : Math.min(1, (t - hold) / (1 - hold));
+      document.documentElement.style.setProperty("--intro-lit-frac", spread.toFixed(3));
+      document.documentElement.style.setProperty("--intro-lit-pct", (spread * 100).toFixed(1) + "%");
       try {
         if (parts.flame && parts.flame.material) {
           const mat = parts.flame.material;
@@ -998,29 +1012,125 @@
       return catmullRom(p0, p1, p2, p3, t);
     }
 
+    function bakePathArcLength() {
+      const steps = 220;
+      pathTable = [];
+      let arc = 0;
+      let prev = sampleMotionPath(0);
+      pathTable.push({ u: 0, arc: 0, x: prev.x, y: prev.y });
+      for (let i = 1; i <= steps; i++) {
+        const u = i / steps;
+        const p = sampleMotionPath(u);
+        arc += Math.hypot(p.x - prev.x, p.y - prev.y);
+        pathTable.push({ u, arc, x: p.x, y: p.y });
+        prev = p;
+      }
+      pathTotalArc = Math.max(1, arc);
+    }
+
+    function samplePathByArc(targetArc) {
+      const a = Math.min(pathTotalArc, Math.max(0, targetArc));
+      const tbl = pathTable;
+      if (!tbl || tbl.length < 2) return { x: W * 0.5, y: H * 0.45, u: 0 };
+      let lo = 0;
+      let hi = tbl.length - 1;
+      while (lo < hi - 1) {
+        const mid = (lo + hi) >> 1;
+        if (tbl[mid].arc < a) lo = mid;
+        else hi = mid;
+      }
+      const p0 = tbl[lo];
+      const p1 = tbl[hi];
+      const span = p1.arc - p0.arc || 1;
+      const t = (a - p0.arc) / span;
+      return {
+        u: lerp(p0.u, p1.u, t),
+        x: lerp(p0.x, p1.x, t),
+        y: lerp(p0.y, p1.y, t),
+      };
+    }
+
+    /** One continuous CCW journey: fireworks → pact arcs → galaxy sweep → candle tip. */
     function rebuildMotionPath(fromX, fromY) {
       const m = Math.min(W, H);
+      const narrow = W < 520;
       const cx = W * 0.5;
-      const cy = H * 0.46;
+      const textY = H * 0.5;
       const sx = fromX != null ? fromX : leadStar ? leadStar.x : cx;
       const sy = fromY != null ? fromY : leadStar ? leadStar.y : H * 0.38;
       const tip = readCandleTipScreen();
       const endX = tip ? tip.x : cx;
-      const endY = tip ? tip.y : H * 0.34;
+      const endY = tip ? tip.y : H * 0.32;
+      const side = narrow ? 0.34 : 0.42;
+      const arcR = m * (narrow ? 0.22 : 0.26);
       motionPath = [
         { x: sx, y: sy },
-        { x: W * 0.72, y: H * 0.36 },
-        { x: W * 0.26, y: H * 0.4 },
-        { x: W * 0.64, y: H * 0.47 },
-        { x: W * 0.3, y: H * 0.5 },
-        { x: W * 0.58, y: H * 0.48 },
-        { x: W * 0.38, y: H * 0.46 },
-        { x: cx + m * 0.08, y: cy - m * 0.03 },
-        { x: cx, y: cy },
-        { x: cx + m * 0.06, y: cy + m * 0.02 },
-        { x: cx - m * 0.05, y: cy + m * 0.08 },
+        { x: cx + arcR * 0.9, y: sy - m * 0.04 },
+        { x: cx + arcR * 1.1, y: textY - m * 0.08 },
+        { x: cx + W * side * 0.55, y: textY + m * 0.02 },
+        { x: cx + arcR * 0.95, y: textY + m * 0.1 },
+        { x: cx + arcR * 0.7, y: textY + m * 0.16 },
+        { x: cx + arcR * 0.45, y: textY + m * 0.08 },
+        { x: cx + arcR * 0.2, y: textY - m * 0.02 },
+        { x: cx - arcR * 0.05, y: H * 0.46 },
+        { x: cx - arcR * 0.35, y: H * 0.44 },
+        { x: cx - arcR * 0.55, y: H * 0.48 },
+        { x: cx - arcR * 0.25, y: H * 0.52 },
+        { x: cx + arcR * 0.15, y: H * 0.54 },
+        { x: cx + m * 0.05, y: H * 0.5 },
+        { x: cx, y: H * 0.46 },
+        { x: cx - m * 0.06, y: H * 0.4 },
+        { x: endX + m * 0.04, y: endY + m * 0.06 },
         { x: endX, y: endY },
       ];
+      const prevFrac = pathTotalArc > 1 ? leadArc / pathTotalArc : 0;
+      bakePathArcLength();
+      leadArc = prevFrac * pathTotalArc;
+    }
+
+    function leadSpeedScale(u) {
+      if (u > 1 - LEAD_APPROACH_ARC) {
+        const t = (u - (1 - LEAD_APPROACH_ARC)) / LEAD_APPROACH_ARC;
+        return lerp(1, 0.22, easeOutCubic(t));
+      }
+      if (phase === "words" && wordSub === "hold") return 0.72;
+      return 1;
+    }
+
+    function updateLeadAlongPath(dt) {
+      if (!leadStar) return;
+      readCandleTipScreen();
+      if (motionPath.length > 2 && candleTip) {
+        const end = motionPath[motionPath.length - 1];
+        if (Math.hypot(end.x - candleTip.x, end.y - candleTip.y) > 1.5) {
+          motionPath[motionPath.length - 1] = { x: candleTip.x, y: candleTip.y };
+          if (motionPath.length > 3) {
+            const pre = motionPath[motionPath.length - 2];
+            motionPath[motionPath.length - 2] = {
+              x: lerp(pre.x, candleTip.x, 0.35),
+              y: lerp(pre.y, candleTip.y, 0.35),
+            };
+          }
+          const frac = leadArc / pathTotalArc;
+          bakePathArcLength();
+          leadArc = frac * pathTotalArc;
+        }
+      }
+      const pos = samplePathByArc(leadArc);
+      const spd = LEAD_SPEED * leadSpeedScale(pos.u);
+      leadArc = Math.min(pathTotalArc, leadArc + spd * dt);
+      const p = samplePathByArc(leadArc);
+      const tangent = samplePathByArc(Math.min(pathTotalArc, leadArc + 3));
+      const ang = Math.atan2(tangent.y - p.y, tangent.x - p.x);
+      leadStar.spin = ang;
+      leadStar.x = p.x;
+      leadStar.y = p.y;
+      pushTrail(p.x, p.y);
+      return p;
+    }
+
+    function leadArcFraction() {
+      return pathTotalArc > 0 ? leadArc / pathTotalArc : 0;
     }
 
     function resize() {
@@ -1324,16 +1434,14 @@
         leadStar = pinSkyStar(best);
       }
       leadStar.isLead = true;
-      leadStar.size = Math.max(4.2, leadStar.size * 2.4);
-      leadStar.brightness = Math.max(92, leadStar.brightness + 16);
+      leadStar.size = Math.max(2.1, leadStar.size * 1.35);
+      leadStar.brightness = Math.max(94, leadStar.brightness + 22);
       leadStar.alpha = 1;
       leadStar.diamond = true;
       trail = [{ x: leadStar.x, y: leadStar.y, a: 1 }];
       // Curve toward first line side
       rebuildMotionPath(leadStar.x, leadStar.y);
-      pathProgress = 0;
-      pathProgressStart = performance.now();
-      pathPhase = "words";
+      leadArc = 0;
     }
 
     function pushTrail(x, y, sparkleOnly) {
@@ -1372,33 +1480,6 @@
     function hideLine() {
       lineEl.style.opacity = "0";
       lineEl.style.transform = "translateY(-6px)";
-    }
-
-    function advanceLeadOnPath(dt, uStart, uEnd, drift) {
-      if (!leadStar) return;
-      const elapsed = performance.now() - pathProgressStart;
-      const span = Math.max(1, uEnd - uStart);
-      const local = Math.min(1, elapsed / Math.max(400, span * (pathPhase === "words" ? 4200 : 3800)));
-      pathProgress = lerp(uStart, uEnd, easeInOut(local));
-      const p = sampleMotionPath(pathProgress);
-      const swirl = drift ? Math.sin(pathProgress * Math.PI * 6) * 10 : 0;
-      const lift = drift ? Math.cos(pathProgress * Math.PI * 5) * 8 : 0;
-      leadStar.x = p.x + swirl;
-      leadStar.y = p.y + lift;
-      pushTrail(leadStar.x, leadStar.y);
-    }
-
-    function leadBesideLine(i, u) {
-      if (!leadStar) return;
-      const base = 0.02 + (i / LINES.length) * 0.28;
-      const sub = wordSub === "in" ? u * 0.07 : wordSub === "hold" ? 0.07 : 0.07 + u * 0.04;
-      pathProgress = base + sub;
-      const p = sampleMotionPath(pathProgress);
-      const drift = Math.sin(performance.now() * 0.0014 + i) * 14;
-      const arc = Math.cos(performance.now() * 0.0011 + i * 0.7) * 10;
-      leadStar.x = p.x + drift * 0.35;
-      leadStar.y = p.y + arc * 0.35;
-      pushTrail(leadStar.x, leadStar.y);
     }
 
     function snapshotLead() {
@@ -1495,7 +1576,7 @@
         leadStar.r = Math.max(36, Math.hypot(leadStar.x - galaxyCx, leadStar.y - galaxyCy));
         leadStar.a = Math.atan2(leadStar.y - galaxyCy, leadStar.x - galaxyCx);
         leadStar.join = 0;
-        leadStar.size = Math.max(leadStar.size, 4.6);
+        leadStar.size = Math.max(leadStar.size, 2.4);
       }
       // Fade firework field — galaxy grew from it
       for (const p of particles) p.alpha *= 0.15;
@@ -1512,16 +1593,7 @@
       lastGalaxyNow = tnow;
       galaxySpin += dt * 0.55;
       const POW = 0.72;
-      if (leadStar) {
-        const growU = 0.32 + grow * 0.33;
-        pathProgress = growU;
-        const p = sampleMotionPath(pathProgress);
-        const orbit = Math.sin(grow * Math.PI * 3 + galaxySpin) * 22;
-        const spiral = Math.cos(grow * Math.PI * 2.4 + galaxySpin * 1.1) * 16;
-        leadStar.x = lerp(leadStar.x, p.x + orbit, 0.12);
-        leadStar.y = lerp(leadStar.y, p.y + spiral, 0.12);
-        pushTrail(leadStar.x, leadStar.y);
-      }
+      if (leadStar) updateLeadAlongPath(dt);
       for (const s of skyStars) {
         const j = s.join != null ? s.join : 0;
         if (grow < j) {
@@ -1608,19 +1680,10 @@
         }
       }
       if (leadStar) {
-        leadStar.fromX = leadStar.x;
-        leadStar.fromY = leadStar.y;
-        leadStar.tx = top.x;
-        leadStar.ty = top.y;
-        if (!keepProgress) {
-          leadStar.delay = 0.52;
-          leadStar.settled = false;
-          leadStar.approachSlow = true;
-        }
+        leadStar.independent = true;
         leadStar.diamond = true;
         leadStar.brightness = 96;
         rebuildMotionPath(leadStar.x, leadStar.y);
-        pathProgress = 0.66;
       }
       settleUsedFallback = !haveLive;
       settleAssigned = true;
@@ -1669,28 +1732,17 @@
       // Soft continue spin while early stars peel off
       if (uAll < 0.45) galaxySpin += dt * 0.28;
 
-      const tipNow = readCandleTipScreen();
-      if (tipNow && leadStar && leadStar.approachSlow) {
-        leadStar.tx = tipNow.x;
-        leadStar.ty = tipNow.y;
-        if (motionPath.length > 2) {
-          motionPath[motionPath.length - 1] = { x: tipNow.x, y: tipNow.y };
-        }
-      }
-
       const apply = (s) => {
         const local = Math.min(1, Math.max(0, (uAll - s.delay) / Math.max(0.12, 1 - s.delay)));
-        const e = s.isLead && s.approachSlow ? easeOutCubic(local) : easeInOut(local);
+        const e = easeInOut(local);
         s.x = lerp(s.fromX, s.tx, e);
         s.y = lerp(s.fromY, s.ty, e);
         if (local > 0.92) {
           s.settled = true;
-          s.diamond = s.diamond || Math.random() < 0.15;
+          s.diamond = s.diamond || Math.random() < 0.12;
         }
-        if (!s.isLead && local > 0.5) {
-          // Dim forming-cake silhouette until ignition
-          s.alpha = Math.min(s.alpha, 0.08 + local * 0.12);
-        }
+        const sil = 0.035 + local * 0.055;
+        s.alpha = Math.min(s.alpha != null ? s.alpha : 1, sil);
         s.tw += dt * 2.5 * (s.twSpeed || 1);
       };
       for (const s of skyStars) {
@@ -1705,23 +1757,24 @@
         }
         apply(s);
       }
-      if (leadStar && leadStar.tx != null) {
-        apply(leadStar);
-        pushTrail(leadStar.x, leadStar.y);
-        // Trail fades as lead settles
-        for (const t of trail) t.a *= 1 - dt * 1.2;
+      if (leadStar) {
+        updateLeadAlongPath(dt);
+        for (const t of trail) t.a *= 1 - dt * 0.45;
       }
 
-      veilAlpha = Math.max(0, 0.35 * (1 - uAll));
+      veilAlpha = Math.max(0, 0.32 * (1 - uAll));
       veil.style.opacity = String(veilAlpha);
       root.style.background = "transparent";
 
       const settledN = skyStars.filter((s) => s.settled).length;
       const need = Math.max(1, Math.min(40, (skyStars.length * 0.3) | 0));
-      const leadDone = !leadStar || leadStar.settled;
-      const enough = skyStars.length === 0 || settledN >= need || uAll > 0.96;
-      const minShow = SETTLE_MS * 0.78;
-      // Prefer waiting until the lead star actually seats on the top glint.
+      const tip = readCandleTipScreen();
+      const tipDist =
+        tip && leadStar ? Math.hypot(leadStar.x - tip.x, leadStar.y - tip.y) : 999;
+      const leadAtCandle = leadArcFraction() > 0.9 && tipDist < 14;
+      const leadDone = leadAtCandle || leadArcFraction() > 0.97;
+      const enough = skyStars.length === 0 || settledN >= need || uAll > 0.94;
+      const minShow = SETTLE_MS * 0.72;
       if (elapsed >= minShow && settleFrames >= 12 && leadDone && enough && cakeReady) {
         beginIgnite();
       } else if (
@@ -1744,8 +1797,10 @@
       if (tip && leadStar) {
         leadStar.x = tip.x;
         leadStar.y = tip.y;
+        leadArc = pathTotalArc;
         igniteFlash = 1;
       }
+      for (const s of skyStars) s.alpha *= 0.35;
       setPhase("ignite");
       igniteProgress = 0;
       applyCakeIntroDim(true);
@@ -1769,10 +1824,12 @@
       for (const s of skyStars) s.alpha *= 1 - igniteProgress * 0.04;
       veilAlpha = Math.max(0, 0.12 * (1 - igniteProgress));
       veil.style.opacity = String(veilAlpha);
-      if (igniteProgress >= 1) {
+      if (igniteProgress >= 1 && !igniteCompleted) {
         igniteCompleted = true;
-        resetCakeMaterials();
-        finishHandoff("ignite-done");
+        igniteCakeFromCandle(1);
+        document.documentElement.style.setProperty("--intro-lit-pct", "100%");
+        document.documentElement.style.setProperty("--intro-lit-frac", "1");
+        window.setTimeout(() => finishHandoff("ignite-done"), 520);
       }
     }
 
@@ -1782,36 +1839,44 @@
       const tw = 0.78 + Math.sin(s.tw || 0) * 0.16;
       const a = (s.alpha != null ? s.alpha : 1) * tw;
       if (a < 0.04) return;
-      const size = (s.size || 1.8) * (s.isLead ? 1.8 : 1.25) * SCALE;
+      const size = (s.size || 1.8) * (s.isLead ? 1.05 : 1.15) * SCALE;
       const hue = s.hue != null ? s.hue : 42;
       const br = s.brightness != null ? s.brightness : 82;
       ctx.save();
       ctx.translate(s.x, s.y);
       if (s.isLead) {
-        // Delicate cake-matched diamond sparkle — bright core, fine rays, light gold shimmer
-        ctx.globalAlpha = a * 0.55;
-        ctx.strokeStyle = `hsla(${hue + 6}, 88%, 82%, ${a * 0.45})`;
-        ctx.lineWidth = 0.55;
-        for (let k = 0; k < 4; k++) {
-          const ang = (k / 4) * Math.PI * 2 + (s.spin || 0) * 0.02;
-          const len = size * (2.1 + tw * 0.35);
+        const rot = s.spin || 0;
+        ctx.globalAlpha = a * 0.42;
+        ctx.strokeStyle = `hsla(44, 75%, 88%, ${a * 0.35})`;
+        ctx.lineWidth = 0.38;
+        for (let k = 0; k < 6; k++) {
+          const ang = rot + (k / 6) * Math.PI * 2;
+          const len = 5.5 + tw * 4.5;
           ctx.beginPath();
-          ctx.moveTo(Math.cos(ang) * size * 0.35, Math.sin(ang) * size * 0.35);
+          ctx.moveTo(Math.cos(ang) * 1.2, Math.sin(ang) * 1.2);
           ctx.lineTo(Math.cos(ang) * len, Math.sin(ang) * len);
           ctx.stroke();
         }
-        ctx.globalAlpha = a * 0.35;
-        drawDiamond(0, 0, size * 1.05);
-        ctx.fillStyle = `hsla(${hue}, 82%, 74%, 1)`;
-        ctx.fill();
-        ctx.globalAlpha = Math.min(1, a * 1.1);
+        ctx.globalAlpha = a * 0.22;
+        ctx.strokeStyle = `hsla(46, 88%, 78%, ${a * 0.25})`;
+        ctx.lineWidth = 0.28;
+        for (let k = 0; k < 6; k++) {
+          const ang = rot + (k / 6) * Math.PI * 2 + Math.PI / 6;
+          const len = 3 + tw * 2;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(Math.cos(ang) * len, Math.sin(ang) * len);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = Math.min(1, a * 1.15);
         ctx.fillStyle = "#fffef8";
-        drawDiamond(0, 0, size * 0.42);
-        ctx.fill();
-        ctx.globalAlpha = a * 0.28;
-        ctx.fillStyle = `hsla(46, 95%, 88%, 1)`;
         ctx.beginPath();
-        ctx.arc(0, 0, size * 0.22, 0, Math.PI * 2);
+        ctx.arc(0, 0, 1.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = a * 0.18;
+        ctx.fillStyle = `hsla(44, 90%, 86%, 1)`;
+        ctx.beginPath();
+        ctx.arc(0, 0, 2.4, 0, Math.PI * 2);
         ctx.fill();
       } else if (s.diamond) {
         ctx.globalAlpha = a;
@@ -1836,17 +1901,13 @@
         const pt = trail[i];
         const alpha = pt.a * 0.5 * (pt.s || 1);
         if (alpha < 0.02) continue;
-        const sz = 0.45 + (i / trail.length) * 0.9;
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = `hsla(44, 90%, 90%, 1)`;
+        const t = i / Math.max(1, trail.length - 1);
+        const sz = lerp(0.35, 0.15, t);
+        ctx.globalAlpha = alpha * (0.35 + t * 0.45);
+        ctx.fillStyle = `hsla(44, 88%, 92%, 1)`;
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, sz, 0, Math.PI * 2);
         ctx.fill();
-        if (i % 3 === 0 && alpha > 0.12) {
-          ctx.globalAlpha = alpha * 0.7;
-          drawDiamond(pt.x, pt.y, sz * 0.85);
-          ctx.fill();
-        }
       }
       ctx.restore();
     }
@@ -1854,7 +1915,7 @@
     function drawIgniteFlash() {
       if (igniteFlash < 0.04 || !leadStar) return;
       const a = igniteFlash;
-      const size = 12 + a * 22;
+      const size = 6 + a * 11;
       ctx.save();
       ctx.globalCompositeOperation = "lighter";
       ctx.translate(leadStar.x, leadStar.y);
@@ -1878,6 +1939,7 @@
     function revealControls() {
       if (controlsRevealed) return;
       controlsRevealed = true;
+      resetCakeMaterials();
       document.documentElement.classList.remove("intro-cake-warming", "intro-cake-dimming", "intro-cake-igniting");
       document.documentElement.classList.add("intro-cake-ready");
       window.setTimeout(() => {
@@ -1938,11 +2000,7 @@
       if (next === "galaxy" || next === "settle" || next === "ignite") {
         motionElapsed = 0;
         lastGalaxyNow = phaseStart;
-        if (next === "galaxy") {
-          galaxyFrames = 0;
-          pathPhase = "galaxy";
-          pathProgressStart = phaseStart;
-        }
+        if (next === "galaxy") galaxyFrames = 0;
         if (next === "settle") settleFrames = 0;
         if (next === "ignite") igniteProgress = 0;
       }
@@ -1990,17 +2048,16 @@
       }
       if (phase === "words") {
         const elapsed = now - phaseStart;
+        const dt = Math.min(0.05, (now - (lastGalaxyNow || now)) / 1000) || 0.016;
+        lastGalaxyNow = now;
+        updateLeadAlongPath(dt);
         if (wordSub === "in") {
-          leadBesideLine(wordIndex, elapsed / LINE_MOVE_MS);
           if (elapsed >= LINE_MOVE_MS) {
             wordSub = "hold";
             phaseStart = now;
             snapshotLead();
           }
         } else if (wordSub === "hold") {
-          if (leadStar) {
-            leadBesideLine(wordIndex, 0.55 + Math.sin(now * 0.001) * 0.08);
-          }
           warmLiveTargetsAsync();
           if (elapsed >= LINE_HOLD_MS) {
             wordSub = "out";
@@ -2014,8 +2071,6 @@
             if (wordIndex >= LINES.length) {
               // Last line faded — same star keeps turning; trail → first arm
               seedGalaxyFromTrail();
-              pathPhase = "galaxy";
-              pathProgress = 0.32;
               rebuildMotionPath(leadStar ? leadStar.x : W * 0.5, leadStar ? leadStar.y : H * 0.45);
               setPhase("galaxy");
             } else {
