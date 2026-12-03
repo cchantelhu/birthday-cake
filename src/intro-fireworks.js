@@ -9,8 +9,8 @@
  *   4) real cake prepped during intro; settle destinations = ACTUAL InstancedMesh
  *      particle seats from that v3 instance (outer arm → widest tier first;
  *      remaining sweep up; pick up gold + diamond glints; lead settles TOP last)
- *   5) after settle: already on live gently rotating v3 cake; greeting+controls over
- *      same view — no frozen hold/timer handoff. If cake slow, galaxy keeps turning.
+ *   5) star touches candle tip → diamond flash → staggered cake illuminate;
+ *      greeting + controls fade in after illumination — no frozen hold/timer handoff.
  * Cake scene stays on birthday-cake-v3 baseline (?v=116 scripts).
  */
 (function () {
@@ -22,6 +22,8 @@
     const LINE_MOVE_MS = 900;
     const GALAXY_GROW_MS = 5200;
     const SETTLE_MS = 7200;
+    const IGNITE_MS = 2100;
+    const CANDLE_HOLD_MS = 400;
     const MAX_SKY = 680;
     const MAX_TRAIL = 96;
     const HANDOFF_WATCHDOG_MS = 120000;
@@ -276,11 +278,20 @@
     const handoffStyle = document.createElement("style");
     handoffStyle.id = "intro-handoff-style";
     handoffStyle.textContent =
+      "html.intro-cake-warming #root canvas{filter:brightness(0.11) saturate(0.35)!important;transition:filter 1.8s ease!important;}" +
+      "html.intro-cake-dimming #root canvas{filter:brightness(var(--intro-cake-bright,0.14)) saturate(0.42)!important;}" +
+      "html.intro-cake-igniting #root canvas{filter:brightness(var(--intro-cake-bright,0.85)) saturate(0.92)!important;}" +
       "html.intro-cake-warming #root button," +
       "html.intro-cake-warming #root .absolute.pointer-events-none," +
       "html.intro-cake-warming #root [class*='z-10']," +
       "html.intro-cake-warming .island-accent{" +
       "opacity:0!important;visibility:hidden!important;pointer-events:none!important;}" +
+      "html.intro-cake-igniting #root button," +
+      "html.intro-cake-igniting #root .absolute.pointer-events-none," +
+      "html.intro-cake-igniting #root [class*='z-10']," +
+      "html.intro-cake-igniting .island-accent{" +
+      "opacity:0!important;visibility:hidden!important;pointer-events:none!important;}" +
+      "html.intro-cake-ready #root canvas{filter:none!important;transition:filter 1.2s ease!important;}" +
       "html.intro-cake-ready #root button," +
       "html.intro-cake-ready #root .absolute.pointer-events-none," +
       "html.intro-cake-ready #root [class*='z-10']," +
@@ -323,7 +334,6 @@
     let alive = true;
     let finished = false;
     let enterArmed = false; // first gesture unlocks audio only
-    // show → words → galaxy → settle → leaving
     let phase = "show";
     let raf = 0;
     let spawnAcc = 0;
@@ -357,6 +367,22 @@
     let galaxyFrames = 0;
     let settleFrames = 0;
     let variantCursor = 0;
+  // show → words → galaxy → settle → ignite → leaving
+    let motionPath = [];
+    let pathProgress = 0;
+    let pathProgressStart = 0;
+    let pathPhase = "words";
+    let igniteFlash = 0;
+    let igniteProgress = 0;
+    let candleTip = null;
+    let cakeSceneRefs = null;
+    let r3fStore = null;
+    let candleDimmed = false;
+    let controlsRevealed = false;
+    let igniteCompleted = false;
+
+    installFiberCaptureHook();
+
     // Lightweight phase probe for empty-cache debugging (no secrets).
     Object.defineProperty(window, "__introPhase", {
       configurable: true,
@@ -679,6 +705,324 @@
       playSynthBoom(kind);
     }
 
+    function installFiberCaptureHook() {
+      try {
+        if (window.__fiberRoots) return;
+        window.__fiberRoots = new Set();
+        const prev = window.__REACT_DEVTOOLS_GLOBAL_HOOK__;
+        window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = window.__REACT_DEVTOOLS_GLOBAL_HOOK__ || {
+          supportsFiber: true,
+          renderers: new Map(),
+          isDisabled: false,
+          inject(r) {
+            const id = this.renderers.size + 1;
+            this.renderers.set(id, r);
+            return id;
+          },
+          onCommitFiberRoot(id, root) {
+            window.__fiberRoots.add(root);
+            if (prev && typeof prev.onCommitFiberRoot === "function") prev.onCommitFiberRoot(id, root);
+          },
+          onCommitFiberUnmount() {
+            if (prev && typeof prev.onCommitFiberUnmount === "function") prev.onCommitFiberUnmount();
+          },
+          onPostCommitFiberRoot() {
+            if (prev && typeof prev.onPostCommitFiberRoot === "function") prev.onPostCommitFiberRoot();
+          },
+          checkDCE() {},
+        };
+        if (prev && prev.renderers) {
+          for (const [k, v] of prev.renderers) window.__REACT_DEVTOOLS_GLOBAL_HOOK__.renderers.set(k, v);
+        }
+      } catch (_) {}
+    }
+
+    function getR3FStore() {
+      if (r3fStore) return r3fStore;
+      const roots = window.__fiberRoots;
+      if (!roots || !roots.size) return null;
+      for (const root of roots) {
+        const seen = new Set();
+        const stack = [root.current];
+        let hops = 0;
+        while (stack.length) {
+          const node = stack.pop();
+          if (!node || seen.has(node)) continue;
+          seen.add(node);
+          if (++hops > 60000) break;
+          const v = node.memoizedProps && node.memoizedProps.value;
+          if (v && typeof v.getState === "function") {
+            try {
+              if (v.getState().scene) {
+                r3fStore = v;
+                return r3fStore;
+              }
+            } catch (_) {}
+          }
+          if (node.child) stack.push(node.child);
+          if (node.sibling) stack.push(node.sibling);
+        }
+      }
+      return null;
+    }
+
+    function getR3FState() {
+      const store = getR3FStore();
+      if (!store) return null;
+      try {
+        return store.getState();
+      } catch (_) {
+        return null;
+      }
+    }
+
+  function findCandleParts(scene) {
+      if (!scene || cakeSceneRefs) return cakeSceneRefs;
+      let flame = null;
+      let sparkler = null;
+      let cloud = null;
+      let candleLight = null;
+      scene.traverse((obj) => {
+        if (!obj) return;
+        if (obj.isPointLight && !candleLight && obj.color && obj.distance > 10 && obj.distance < 20) {
+          candleLight = obj;
+        }
+        if (obj.isMesh && obj.geometry && obj.geometry.type === "SphereGeometry") {
+          const p = obj.geometry.parameters || {};
+          if (Math.abs((p.radius || 0) - 0.09) < 0.02 && obj.material && obj.material.emissiveIntensity > 2) {
+            flame = obj;
+          }
+        }
+        if (obj.isInstancedMesh) {
+          const n = obj.count | 0;
+          if (n > 40 && n < 80 && obj.geometry && obj.geometry.type === "SphereGeometry") {
+            sparkler = obj;
+          } else if (n > 1200) {
+            cloud = obj;
+          }
+        }
+      });
+      if (flame || sparkler || cloud) {
+        cakeSceneRefs = { flame, sparkler, cloud, candleLight };
+      }
+      return cakeSceneRefs;
+    }
+
+    function projectWorldToScreen(wx, wy, wz) {
+      const st = getR3FState();
+      if (!st || !st.camera || !st.size) return null;
+      const camera = st.camera;
+      try {
+        camera.updateMatrixWorld(true);
+      } catch (_) {}
+      const e = camera.matrixWorldInverse.elements;
+      const p = camera.projectionMatrix.elements;
+      const x = wx;
+      const y = wy;
+      const z = wz;
+      const ex = e[0] * x + e[4] * y + e[8] * z + e[12];
+      const ey = e[1] * x + e[5] * y + e[9] * z + e[13];
+      const ez = e[2] * x + e[6] * y + e[10] * z + e[14];
+      const ew = e[3] * x + e[7] * y + e[11] * z + e[15];
+      const inv = ew !== 0 ? 1 / ew : 1;
+      const vx = ex * inv;
+      const vy = ey * inv;
+      const vz = ez * inv;
+      if (vz < -1.2 || vz > 1.2) return null;
+      const cx = (vx * 0.5 + 0.5) * W;
+      const cy = (-vy * 0.5 + 0.5) * H;
+      return { x: cx, y: cy, z: vz, wx, wy, wz };
+    }
+
+    function readCandleTipScreen() {
+      const st = getR3FState();
+      if (!st || !st.scene) return candleTip;
+      const parts = findCandleParts(st.scene);
+      if (parts && parts.flame) {
+        try {
+          parts.flame.updateMatrixWorld(true);
+          const pos = { x: 0, y: 0, z: 0 };
+          parts.flame.getWorldPosition(pos);
+          const rad =
+            (parts.flame.geometry && parts.flame.geometry.parameters && parts.flame.geometry.parameters.radius) || 0.09;
+          const tip = projectWorldToScreen(pos.x, pos.y + rad, pos.z);
+          if (tip) {
+            candleTip = tip;
+            return tip;
+          }
+        } catch (_) {}
+      }
+      const targets = getCakeTargets(false);
+      if (targets && targets.length) {
+        const top = targets.reduce((a, b) => (b.wy > a.wy ? b : a), targets[0]);
+        candleTip = { x: top.x, y: top.y, wy: top.wy };
+        return candleTip;
+      }
+      return candleTip;
+    }
+
+    function applyCakeIntroDim(on) {
+      const st = getR3FState();
+      if (!st || !st.scene) return;
+      const parts = findCandleParts(st.scene);
+      if (!parts) return;
+      document.documentElement.classList.add("intro-cake-dimming");
+      document.documentElement.style.setProperty("--intro-cake-bright", on ? "0.12" : "1");
+      try {
+        if (parts.cloud && parts.cloud.material) {
+          const mat = parts.cloud.material;
+          if (!mat.userData.__introRest) {
+            mat.userData.__introRest = {
+              emissiveIntensity: mat.emissiveIntensity,
+              opacity: mat.opacity,
+            };
+          }
+          if (on) {
+            mat.emissiveIntensity = Math.min(mat.emissiveIntensity, 0.08);
+            mat.opacity = Math.min(mat.opacity, 0.22);
+            if (mat.userData.shader && mat.userData.shader.uniforms && mat.userData.shader.uniforms.uSparkle) {
+              mat.userData.shader.uniforms.uSparkle.value = 0.35;
+            }
+          }
+        }
+        if (parts.flame && parts.flame.material) {
+          const mat = parts.flame.material;
+          if (!mat.userData.__introRest) {
+            mat.userData.__introRest = { emissiveIntensity: mat.emissiveIntensity, opacity: mat.opacity };
+          }
+          mat.emissiveIntensity = on ? 0.02 : mat.userData.__introRest.emissiveIntensity;
+          mat.opacity = on ? 0.08 : mat.userData.__introRest.opacity;
+        }
+        if (parts.sparkler && parts.sparkler.material) {
+          const mat = parts.sparkler.material;
+          if (!mat.userData.__introRest) {
+            mat.userData.__introRest = { emissiveIntensity: mat.emissiveIntensity, opacity: mat.opacity };
+          }
+          mat.emissiveIntensity = on ? 0.05 : mat.userData.__introRest.emissiveIntensity;
+          mat.opacity = on ? 0.06 : mat.userData.__introRest.opacity;
+        }
+      } catch (_) {}
+      candleDimmed = !!on;
+    }
+
+    function igniteCakeFromCandle(t) {
+      const st = getR3FState();
+      if (!st || !st.scene) return;
+      const parts = findCandleParts(st.scene);
+      if (!parts) return;
+      document.documentElement.classList.add("intro-cake-igniting");
+      document.documentElement.classList.remove("intro-cake-dimming");
+      const hold = CANDLE_HOLD_MS / IGNITE_MS;
+      const spread = Math.min(1, Math.max(0, (t - hold) / (1 - hold)));
+      const bright = 0.14 + spread * 0.92;
+      document.documentElement.style.setProperty("--intro-cake-bright", bright.toFixed(3));
+      try {
+        if (parts.flame && parts.flame.material) {
+          const mat = parts.flame.material;
+          const rest = mat.userData.__introRest || { emissiveIntensity: 2.8, opacity: 0.92 };
+          const lit = Math.min(1, Math.max(0, t / 0.12));
+          mat.emissiveIntensity = lerp(0.02, rest.emissiveIntensity, lit);
+          mat.opacity = lerp(0.08, rest.opacity, lit);
+        }
+        if (parts.sparkler && parts.sparkler.material && t > 0.06) {
+          const mat = parts.sparkler.material;
+          const rest = mat.userData.__introRest || { emissiveIntensity: 3.1, opacity: 0.88 };
+          const s = easeOutCubic(Math.min(1, (t - 0.06) / 0.25));
+          mat.emissiveIntensity = lerp(0.05, rest.emissiveIntensity, s);
+          mat.opacity = lerp(0.06, rest.opacity, s);
+        }
+        if (parts.cloud && parts.cloud.material) {
+          const mat = parts.cloud.material;
+          const rest = mat.userData.__introRest || { emissiveIntensity: 1.55, opacity: 0.96 };
+          const wave = easeInOut(spread);
+          mat.emissiveIntensity = lerp(0.06, rest.emissiveIntensity, wave);
+          mat.opacity = lerp(0.16, rest.opacity, wave);
+          if (mat.userData.shader && mat.userData.shader.uniforms && mat.userData.shader.uniforms.uSparkle) {
+            mat.userData.shader.uniforms.uSparkle.value = lerp(0.35, 2.85, wave);
+          }
+        }
+      } catch (_) {}
+    }
+
+    function resetCakeMaterials() {
+      const st = getR3FState();
+      if (!st || !st.scene) return;
+      const parts = findCandleParts(st.scene);
+      if (!parts) return;
+      for (const key of ["cloud", "flame", "sparkler"]) {
+        const obj = parts[key];
+        if (!obj || !obj.material || !obj.material.userData.__introRest) continue;
+        const mat = obj.material;
+        const rest = mat.userData.__introRest;
+        mat.emissiveIntensity = rest.emissiveIntensity;
+        mat.opacity = rest.opacity;
+        if (key === "cloud" && mat.userData.shader && mat.userData.shader.uniforms && mat.userData.shader.uniforms.uSparkle) {
+          mat.userData.shader.uniforms.uSparkle.value = 2.85;
+        }
+      }
+      document.documentElement.classList.remove("intro-cake-dimming", "intro-cake-igniting");
+      document.documentElement.style.removeProperty("--intro-cake-bright");
+    }
+
+    function catmullRom(p0, p1, p2, p3, t) {
+      const t2 = t * t;
+      const t3 = t2 * t;
+      return {
+        x:
+          0.5 *
+          (2 * p1.x +
+            (-p0.x + p2.x) * t +
+            (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
+            (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
+        y:
+          0.5 *
+          (2 * p1.y +
+            (-p0.y + p2.y) * t +
+            (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
+            (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3),
+      };
+    }
+
+    function sampleMotionPath(u) {
+      const pts = motionPath;
+      if (!pts || pts.length < 2) return { x: W * 0.5, y: H * 0.45 };
+      const uu = Math.min(0.9999, Math.max(0, u));
+      const segN = pts.length - 1;
+      const f = uu * segN;
+      const i = Math.min(segN - 1, Math.floor(f));
+      const t = f - i;
+      const p0 = pts[Math.max(0, i - 1)];
+      const p1 = pts[i];
+      const p2 = pts[Math.min(segN, i + 1)];
+      const p3 = pts[Math.min(segN, i + 2)];
+      return catmullRom(p0, p1, p2, p3, t);
+    }
+
+    function rebuildMotionPath(fromX, fromY) {
+      const m = Math.min(W, H);
+      const cx = W * 0.5;
+      const cy = H * 0.46;
+      const sx = fromX != null ? fromX : leadStar ? leadStar.x : cx;
+      const sy = fromY != null ? fromY : leadStar ? leadStar.y : H * 0.38;
+      const tip = readCandleTipScreen();
+      const endX = tip ? tip.x : cx;
+      const endY = tip ? tip.y : H * 0.34;
+      motionPath = [
+        { x: sx, y: sy },
+        { x: W * 0.72, y: H * 0.36 },
+        { x: W * 0.26, y: H * 0.4 },
+        { x: W * 0.64, y: H * 0.47 },
+        { x: W * 0.3, y: H * 0.5 },
+        { x: W * 0.58, y: H * 0.48 },
+        { x: W * 0.38, y: H * 0.46 },
+        { x: cx + m * 0.08, y: cy - m * 0.03 },
+        { x: cx, y: cy },
+        { x: cx + m * 0.06, y: cy + m * 0.02 },
+        { x: cx - m * 0.05, y: cy + m * 0.08 },
+        { x: endX, y: endY },
+      ];
+    }
+
     function resize() {
       W = root.clientWidth || window.innerWidth;
       H = root.clientHeight || window.innerHeight;
@@ -686,6 +1030,7 @@
       canvas.width = Math.round(W * dpr);
       canvas.height = Math.round(H * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (leadStar || motionPath.length) rebuildMotionPath();
     }
 
 
@@ -724,6 +1069,9 @@
           cakeReadyFrames += 1;
           if (cakeReadyFrames >= 3) {
             cakeReady = true;
+            applyCakeIntroDim(true);
+            readCandleTipScreen();
+            rebuildMotionPath();
             return;
           }
         }
@@ -774,15 +1122,17 @@
 
     /** Read ACTUAL particle screen seats from the live v3 InstancedMesh. */
     function readLiveCakeScreenTargets() {
-      const cakeCanvas = document.querySelector("#root canvas");
-      if (!cakeCanvas) return null;
-      const fiber = cakeCanvas.__r3f;
-      if (!fiber || !fiber.root || typeof fiber.root.getState !== "function") return null;
-      let state;
-      try {
-        state = fiber.root.getState();
-      } catch (_) {
-        return null;
+      let state = getR3FState();
+      if (!state) {
+        const cakeCanvas = document.querySelector("#root canvas");
+        if (!cakeCanvas) return null;
+        const fiber = cakeCanvas.__r3f;
+        if (!fiber || !fiber.root || typeof fiber.root.getState !== "function") return null;
+        try {
+          state = fiber.root.getState();
+        } catch (_) {
+          return null;
+        }
       }
       const camera = state.camera;
       const size = state.size;
@@ -980,19 +1330,27 @@
       leadStar.diamond = true;
       trail = [{ x: leadStar.x, y: leadStar.y, a: 1 }];
       // Curve toward first line side
-      leadStar.vx = between(-1.2, -0.4);
-      leadStar.vy = between(-0.6, 0.2);
+      rebuildMotionPath(leadStar.x, leadStar.y);
+      pathProgress = 0;
+      pathProgressStart = performance.now();
+      pathPhase = "words";
     }
 
-    function pushTrail(x, y) {
+    function pushTrail(x, y, sparkleOnly) {
       const last = trail[trail.length - 1];
-      if (last && Math.hypot(last.x - x, last.y - y) < 1.2) {
+      const minDist = sparkleOnly ? 4.5 : 2.2;
+      if (last && Math.hypot(last.x - x, last.y - y) < minDist) {
         last.x = x;
         last.y = y;
         last.a = 1;
         return;
       }
-      trail.push({ x, y, a: 1 });
+      trail.push({
+        x,
+        y,
+        a: 1,
+        s: sparkleOnly ? between(0.35, 0.85) : between(0.5, 1),
+      });
       if (trail.length > MAX_TRAIL) trail.shift();
       for (let i = 0; i < trail.length; i++) {
         trail[i].a = (i + 1) / trail.length;
@@ -1016,14 +1374,30 @@
       lineEl.style.transform = "translateY(-6px)";
     }
 
+    function advanceLeadOnPath(dt, uStart, uEnd, drift) {
+      if (!leadStar) return;
+      const elapsed = performance.now() - pathProgressStart;
+      const span = Math.max(1, uEnd - uStart);
+      const local = Math.min(1, elapsed / Math.max(400, span * (pathPhase === "words" ? 4200 : 3800)));
+      pathProgress = lerp(uStart, uEnd, easeInOut(local));
+      const p = sampleMotionPath(pathProgress);
+      const swirl = drift ? Math.sin(pathProgress * Math.PI * 6) * 10 : 0;
+      const lift = drift ? Math.cos(pathProgress * Math.PI * 5) * 8 : 0;
+      leadStar.x = p.x + swirl;
+      leadStar.y = p.y + lift;
+      pushTrail(leadStar.x, leadStar.y);
+    }
+
     function leadBesideLine(i, u) {
       if (!leadStar) return;
-      const side = i % 2 === 0 ? 1 : -1;
-      const tx = W * 0.5 + side * Math.min(W * 0.38, 210);
-      const ty = H * 0.5 + (i - 1.5) * 10;
-      const t = easeInOut(Math.min(1, Math.max(0, u)));
-      leadStar.x = lerp(leadStar.fromX, tx, t);
-      leadStar.y = lerp(leadStar.fromY, ty, t);
+      const base = 0.02 + (i / LINES.length) * 0.28;
+      const sub = wordSub === "in" ? u * 0.07 : wordSub === "hold" ? 0.07 : 0.07 + u * 0.04;
+      pathProgress = base + sub;
+      const p = sampleMotionPath(pathProgress);
+      const drift = Math.sin(performance.now() * 0.0014 + i) * 14;
+      const arc = Math.cos(performance.now() * 0.0011 + i * 0.7) * 10;
+      leadStar.x = p.x + drift * 0.35;
+      leadStar.y = p.y + arc * 0.35;
       pushTrail(leadStar.x, leadStar.y);
     }
 
@@ -1139,10 +1513,13 @@
       galaxySpin += dt * 0.55;
       const POW = 0.72;
       if (leadStar) {
-        leadStar.a += dt * 0.85;
-        leadStar.r = Math.max(22, leadStar.r * (1 - dt * 0.04));
-        leadStar.x = galaxyCx + Math.cos(leadStar.a + galaxySpin) * leadStar.r;
-        leadStar.y = galaxyCy + Math.sin(leadStar.a + galaxySpin) * leadStar.r * 0.62;
+        const growU = 0.32 + grow * 0.33;
+        pathProgress = growU;
+        const p = sampleMotionPath(pathProgress);
+        const orbit = Math.sin(grow * Math.PI * 3 + galaxySpin) * 22;
+        const spiral = Math.cos(grow * Math.PI * 2.4 + galaxySpin * 1.1) * 16;
+        leadStar.x = lerp(leadStar.x, p.x + orbit, 0.12);
+        leadStar.y = lerp(leadStar.y, p.y + spiral, 0.12);
         pushTrail(leadStar.x, leadStar.y);
       }
       for (const s of skyStars) {
@@ -1198,7 +1575,11 @@
       if (!haveLive) warmLiveTargetsAsync();
       // Widest (lowest) tier first, then sweep up; lead takes TOP last glint.
       const sorted = targets.slice().sort((a, b) => a.wy - b.wy || a.x - b.x);
-      const top = targets.reduce((p, c) => (c.wy > p.wy ? c : p), targets[0]);
+      const tipPt = readCandleTipScreen();
+      const top =
+        tipPt != null
+          ? { x: tipPt.x, y: tipPt.y, wy: tipPt.wy != null ? tipPt.wy : 999 }
+          : targets.reduce((p, c) => (c.wy > p.wy ? c : p), targets[0]);
       const seats = sorted.filter((t) => t !== top);
       // Prefer outer arm stars first for widest tier
       const actors = skyStars.slice().sort((a, b) => {
@@ -1232,12 +1613,14 @@
         leadStar.tx = top.x;
         leadStar.ty = top.y;
         if (!keepProgress) {
-          // Start late enough to read as “last glint”, early enough to actually arrive
-          leadStar.delay = 0.58;
+          leadStar.delay = 0.52;
           leadStar.settled = false;
+          leadStar.approachSlow = true;
         }
         leadStar.diamond = true;
         leadStar.brightness = 96;
+        rebuildMotionPath(leadStar.x, leadStar.y);
+        pathProgress = 0.66;
       }
       settleUsedFallback = !haveLive;
       settleAssigned = true;
@@ -1286,14 +1669,27 @@
       // Soft continue spin while early stars peel off
       if (uAll < 0.45) galaxySpin += dt * 0.28;
 
+      const tipNow = readCandleTipScreen();
+      if (tipNow && leadStar && leadStar.approachSlow) {
+        leadStar.tx = tipNow.x;
+        leadStar.ty = tipNow.y;
+        if (motionPath.length > 2) {
+          motionPath[motionPath.length - 1] = { x: tipNow.x, y: tipNow.y };
+        }
+      }
+
       const apply = (s) => {
         const local = Math.min(1, Math.max(0, (uAll - s.delay) / Math.max(0.12, 1 - s.delay)));
-        const e = easeInOut(local);
+        const e = s.isLead && s.approachSlow ? easeOutCubic(local) : easeInOut(local);
         s.x = lerp(s.fromX, s.tx, e);
         s.y = lerp(s.fromY, s.ty, e);
         if (local > 0.92) {
           s.settled = true;
           s.diamond = s.diamond || Math.random() < 0.15;
+        }
+        if (!s.isLead && local > 0.5) {
+          // Dim forming-cake silhouette until ignition
+          s.alpha = Math.min(s.alpha, 0.08 + local * 0.12);
         }
         s.tw += dt * 2.5 * (s.twSpeed || 1);
       };
@@ -1327,19 +1723,56 @@
       const minShow = SETTLE_MS * 0.78;
       // Prefer waiting until the lead star actually seats on the top glint.
       if (elapsed >= minShow && settleFrames >= 12 && leadDone && enough && cakeReady) {
-        finishHandoff("settle-done");
+        beginIgnite();
       } else if (
         cakeReady &&
         leadDone &&
         (elapsed > SETTLE_MS + 1800 || (wall * 1000 > SETTLE_MS + 3500 && settleFrames >= 8))
       ) {
-        finishHandoff("settle-done");
+        beginIgnite();
       } else if (
         cakeReady &&
         (elapsed > SETTLE_MS + 4500 || (wall * 1000 > SETTLE_MS + 7000 && settleFrames >= 10))
       ) {
-        // Hard overtime — don’t leave the gate up forever on stuck lead
-        finishHandoff("settle-done");
+        beginIgnite();
+      }
+    }
+
+    function beginIgnite() {
+      if (phase === "ignite" || finished) return;
+      const tip = readCandleTipScreen();
+      if (tip && leadStar) {
+        leadStar.x = tip.x;
+        leadStar.y = tip.y;
+        igniteFlash = 1;
+      }
+      setPhase("ignite");
+      igniteProgress = 0;
+      applyCakeIntroDim(true);
+    }
+
+    function updateIgnite(now) {
+      const elapsed = now - phaseStart;
+      igniteProgress = Math.min(1, elapsed / IGNITE_MS);
+      igniteFlash = Math.max(0, igniteFlash - 0.04);
+      igniteCakeFromCandle(igniteProgress);
+      if (leadStar) {
+        const tip = readCandleTipScreen();
+        if (tip) {
+          leadStar.x = lerp(leadStar.x, tip.x, 0.25);
+          leadStar.y = lerp(leadStar.y, tip.y, 0.25);
+        }
+        leadStar.alpha = 1 - igniteProgress * 0.35;
+        leadStar.tw += 0.08;
+        pushTrail(leadStar.x, leadStar.y, true);
+      }
+      for (const s of skyStars) s.alpha *= 1 - igniteProgress * 0.04;
+      veilAlpha = Math.max(0, 0.12 * (1 - igniteProgress));
+      veil.style.opacity = String(veilAlpha);
+      if (igniteProgress >= 1) {
+        igniteCompleted = true;
+        resetCakeMaterials();
+        finishHandoff("ignite-done");
       }
     }
 
@@ -1355,23 +1788,30 @@
       ctx.save();
       ctx.translate(s.x, s.y);
       if (s.isLead) {
-        // Warm gold bloom + bright diamond core (avoid grey translucent disc)
-        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, size * 2.4);
-        g.addColorStop(0, `hsla(${hue}, 95%, 96%, ${a})`);
-        g.addColorStop(0.35, `hsla(${hue}, 90%, 78%, ${a * 0.55})`);
-        g.addColorStop(1, `hsla(${hue}, 85%, 60%, 0)`);
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(0, 0, size * 2.4, 0, Math.PI * 2);
+        // Delicate cake-matched diamond sparkle — bright core, fine rays, light gold shimmer
+        ctx.globalAlpha = a * 0.55;
+        ctx.strokeStyle = `hsla(${hue + 6}, 88%, 82%, ${a * 0.45})`;
+        ctx.lineWidth = 0.55;
+        for (let k = 0; k < 4; k++) {
+          const ang = (k / 4) * Math.PI * 2 + (s.spin || 0) * 0.02;
+          const len = size * (2.1 + tw * 0.35);
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(ang) * size * 0.35, Math.sin(ang) * size * 0.35);
+          ctx.lineTo(Math.cos(ang) * len, Math.sin(ang) * len);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = a * 0.35;
+        drawDiamond(0, 0, size * 1.05);
+        ctx.fillStyle = `hsla(${hue}, 82%, 74%, 1)`;
         ctx.fill();
-        ctx.globalAlpha = a;
-        ctx.fillStyle = `hsla(${hue}, 95%, 96%, 1)`;
-        drawDiamond(0, 0, size * 1.35);
-        ctx.fill();
-        ctx.globalAlpha = Math.min(1, a * 1.05);
+        ctx.globalAlpha = Math.min(1, a * 1.1);
         ctx.fillStyle = "#fffef8";
-        drawDiamond(0, 0, size * 0.55);
+        drawDiamond(0, 0, size * 0.42);
+        ctx.fill();
+        ctx.globalAlpha = a * 0.28;
+        ctx.fillStyle = `hsla(46, 95%, 88%, 1)`;
+        ctx.beginPath();
+        ctx.arc(0, 0, size * 0.22, 0, Math.PI * 2);
         ctx.fill();
       } else if (s.diamond) {
         ctx.globalAlpha = a;
@@ -1390,27 +1830,55 @@
     }
 
     function drawTrail() {
-      if (trail.length < 2) return;
+      if (trail.length < 1) return;
       ctx.save();
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      for (let i = 1; i < trail.length; i++) {
-        const a = trail[i - 1];
-        const b = trail[i];
-        const alpha = Math.min(a.a, b.a) * 0.55;
+      for (let i = 0; i < trail.length; i++) {
+        const pt = trail[i];
+        const alpha = pt.a * 0.5 * (pt.s || 1);
         if (alpha < 0.02) continue;
+        const sz = 0.45 + (i / trail.length) * 0.9;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = `hsla(44, 90%, 90%, 1)`;
         ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.strokeStyle = `rgba(255, 230, 170, ${alpha})`;
-        ctx.lineWidth = 1.1 + (i / trail.length) * 1.4;
+        ctx.arc(pt.x, pt.y, sz, 0, Math.PI * 2);
+        ctx.fill();
+        if (i % 3 === 0 && alpha > 0.12) {
+          ctx.globalAlpha = alpha * 0.7;
+          drawDiamond(pt.x, pt.y, sz * 0.85);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawIgniteFlash() {
+      if (igniteFlash < 0.04 || !leadStar) return;
+      const a = igniteFlash;
+      const size = 12 + a * 22;
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      ctx.translate(leadStar.x, leadStar.y);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = "#fffef8";
+      drawDiamond(0, 0, size);
+      ctx.fill();
+      ctx.globalAlpha = a * 0.55;
+      ctx.strokeStyle = "hsla(44, 92%, 86%, 1)";
+      ctx.lineWidth = 0.8;
+      for (let k = 0; k < 6; k++) {
+        const ang = (k / 6) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(ang) * size * 1.6, Math.sin(ang) * size * 1.6);
         ctx.stroke();
       }
       ctx.restore();
     }
 
     function revealControls() {
-      document.documentElement.classList.remove("intro-cake-warming");
+      if (controlsRevealed) return;
+      controlsRevealed = true;
+      document.documentElement.classList.remove("intro-cake-warming", "intro-cake-dimming", "intro-cake-igniting");
       document.documentElement.classList.add("intro-cake-ready");
       window.setTimeout(() => {
         document.documentElement.classList.remove("intro-cake-ready");
@@ -1446,6 +1914,7 @@
         finished = true;
         alive = false;
         cancelAnimationFrame(raf);
+        if (!igniteCompleted && !controlsRevealed) resetCakeMaterials();
         revealControls();
         root.remove();
         window.__BIRTHDAY_INTRO_DONE = true;
@@ -1466,11 +1935,16 @@
       phaseStart = performance.now();
       lastPhaseChangeAt = Date.now();
       lastPhaseSeen = next;
-      if (next === "galaxy" || next === "settle") {
+      if (next === "galaxy" || next === "settle" || next === "ignite") {
         motionElapsed = 0;
         lastGalaxyNow = phaseStart;
-        if (next === "galaxy") galaxyFrames = 0;
+        if (next === "galaxy") {
+          galaxyFrames = 0;
+          pathPhase = "galaxy";
+          pathProgressStart = phaseStart;
+        }
         if (next === "settle") settleFrames = 0;
+        if (next === "ignite") igniteProgress = 0;
       }
     }
 
@@ -1524,11 +1998,8 @@
             snapshotLead();
           }
         } else if (wordSub === "hold") {
-          // Keep a gentle drift beside the readable line
           if (leadStar) {
-            leadStar.x += Math.sin(now * 0.0022) * 0.15;
-            leadStar.y += Math.cos(now * 0.0018) * 0.12;
-            pushTrail(leadStar.x, leadStar.y);
+            leadBesideLine(wordIndex, 0.55 + Math.sin(now * 0.001) * 0.08);
           }
           warmLiveTargetsAsync();
           if (elapsed >= LINE_HOLD_MS) {
@@ -1543,6 +2014,9 @@
             if (wordIndex >= LINES.length) {
               // Last line faded — same star keeps turning; trail → first arm
               seedGalaxyFromTrail();
+              pathPhase = "galaxy";
+              pathProgress = 0.32;
+              rebuildMotionPath(leadStar ? leadStar.x : W * 0.5, leadStar ? leadStar.y : H * 0.45);
               setPhase("galaxy");
             } else {
               showLine(wordIndex);
@@ -1575,6 +2049,10 @@
       }
       if (phase === "settle") {
         updateSettle(now);
+        return;
+      }
+      if (phase === "ignite") {
+        updateIgnite(now);
       }
     }
 
@@ -1604,6 +2082,7 @@
       drawTrail();
       for (const s of skyStars) drawSparklePoint(s);
       if (leadStar) drawSparklePoint(leadStar);
+      drawIgniteFlash();
       ctx.globalCompositeOperation = "source-over";
     }
 
@@ -2047,7 +2526,7 @@
       }
 
       // Lingering firework sparkles that stay as sky stars
-      for (const s of skyStars) drawSparklePoint(s, 1);
+      for (const s of skyStars) drawSparklePoint(s);
 
       ctx.globalCompositeOperation = "source-over";
     }
@@ -2055,7 +2534,7 @@
     function loop(now) {
       if (!alive) return;
       try {
-        if (phase === "words" || phase === "galaxy" || phase === "settle") {
+        if (phase === "words" || phase === "galaxy" || phase === "settle" || phase === "ignite") {
           // Soft-decay leftover fireworks during words
           if (phase === "words") {
             for (const p of particles) {
