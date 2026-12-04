@@ -22,6 +22,8 @@
     const LINE_MOVE_MS = 900;
     const GALAXY_GROW_MS = 5200;
     const SETTLE_MS = 7200;
+    const SPIRAL_IN_MS = 1800; // galaxy collapse toward candle (~1.5–2s)
+    const IGNITE_OVERLAP_MS = 450; // keep sparkles moving into candle ignition
     const CANDLE_HOLD_MS = 400;
     const ILLUMINATE_MS = 2000; // particle-height reveal after candle solo
     const IGNITE_MS = CANDLE_HOLD_MS + ILLUMINATE_MS;
@@ -355,6 +357,9 @@
     let lineShownAt = 0;
     let settleAssigned = false;
     let settleStart = 0;
+    let spiralCollapseStarted = false;
+    let spiralCollapseElapsed = 0;
+    let spiralCollapseStartFrac = 0;
     let handoffWatch = 0;
     let lastPhaseChangeAt = Date.now();
     let lastPhaseSeen = phase;
@@ -398,16 +403,42 @@
     Object.defineProperty(window, "__introPhase", {
       configurable: true,
       get() {
+        let alphaMin = 1;
+        let alphaSum = 0;
+        let visible = 0;
+        for (const s of skyStars) {
+          const a = s.alpha != null ? s.alpha : 1;
+          if (a < alphaMin) alphaMin = a;
+          alphaSum += a;
+          if (a >= 0.04) visible += 1;
+        }
+        const spiralU =
+          spiralCollapseStarted && phase === "settle"
+            ? Math.min(1, (spiralCollapseElapsed * 1000) / SPIRAL_IN_MS)
+            : phase === "ignite"
+              ? 1
+              : 0;
         return {
           phase,
           wordSub,
           wordIndex,
           sky: skyStars.length,
+          skyVisible: visible,
+          skyAlphaMin: skyStars.length ? alphaMin : 0,
+          skyAlphaAvg: skyStars.length ? alphaSum / skyStars.length : 0,
           trail: trail.length,
           settleAssigned,
+          spiralCollapseStarted,
+          spiralU,
           cakeReady,
           lead: leadStar
-            ? { x: leadStar.x, y: leadStar.y, r: leadStar.r, settled: leadStar.settled }
+            ? {
+                x: leadStar.x,
+                y: leadStar.y,
+                r: leadStar.r,
+                alpha: leadStar.alpha,
+                settled: leadStar.settled,
+              }
             : null,
         };
       },
@@ -1533,6 +1564,10 @@
       return 1 - Math.pow(1 - t, 3);
     }
 
+    function easeInCubic(t) {
+      return t * t * t;
+    }
+
     function lerp(a, b, t) {
       return a + (b - a) * t;
     }
@@ -2023,6 +2058,99 @@
       return true;
     }
 
+    /** Capture each star's live spiral state so settle keeps direction/momentum. */
+    function captureSpiralMomentum() {
+      for (const s of skyStars) {
+        if (!Number.isFinite(s.a)) {
+          s.a = Math.atan2(s.y - galaxyCy, s.x - galaxyCx);
+          if (!Number.isFinite(s.a)) s.a = between(0, Math.PI * 2);
+        }
+        const liveR = Math.hypot(s.x - galaxyCx, s.y - galaxyCy);
+        s.r0 = Math.max(10, Number.isFinite(s.r) && s.r > 4 ? s.r : liveR);
+        s.r = s.r0;
+        // Preserve bright galaxy alphas — never seed from a sub-threshold value
+        s.alpha0 = Math.max(0.55, s.alpha != null ? s.alpha : 0.9);
+        s.alpha = s.alpha0;
+        s.brightness0 = Math.max(70, s.brightness != null ? s.brightness : 82);
+        s.brightness = s.brightness0;
+        // Match galaxy angular rate so motion does not hitch at the boundary
+        s.angRate = 0.22 + (s.arm || 0) * 0.04;
+        // Fresh short stagger so collapse finishes in ~1.5–2s with last few lingering
+        s.delay = between(0, 0.22);
+        s.settled = false;
+      }
+    }
+
+    /** Keep full galaxy turning (bright) while the lead finishes its approach. */
+    function holdGalaxySpin(dt) {
+      const tip = readCandleTipScreen();
+      if (tip) {
+        galaxyCx = lerp(galaxyCx, tip.x, Math.min(1, dt * 0.18));
+        galaxyCy = lerp(galaxyCy, tip.y, Math.min(1, dt * 0.18));
+      }
+      galaxySpin += dt * 0.55;
+      for (const s of skyStars) {
+        if (!Number.isFinite(s.a)) {
+          s.a = Math.atan2(s.y - galaxyCy, s.x - galaxyCx) || between(0, Math.PI * 2);
+        }
+        if (!(s.r > 4)) s.r = Math.max(12, Math.hypot(s.x - galaxyCx, s.y - galaxyCy));
+        s.a += dt * (s.angRate != null ? s.angRate : 0.22 + (s.arm || 0) * 0.04);
+        const ang = s.a + galaxySpin * (1 + (s.arm || 0) * 0.035);
+        s.x = galaxyCx + Math.cos(ang) * s.r;
+        s.y = galaxyCy + Math.sin(ang) * s.r * 0.58;
+        // Stay well above drawSparklePoint 0.04 floor
+        s.alpha = Math.max(0.55, s.alpha != null ? s.alpha : 0.85);
+        s.tw += dt * 2.2 * (s.twSpeed || 1);
+      }
+    }
+
+    /** Spiral companions inward while fading — stay above drawSparklePoint threshold until late. */
+    function stepSpiralCompanions(dt, uAll) {
+      const tip = readCandleTipScreen();
+      if (tip) {
+        galaxyCx = lerp(galaxyCx, tip.x, Math.min(1, dt * 0.7));
+        galaxyCy = lerp(galaxyCy, tip.y, Math.min(1, dt * 0.7));
+      }
+      // Keep rotating through the whole collapse (not only early peel-off)
+      galaxySpin += dt * lerp(0.55, 0.22, easeInOut(uAll));
+
+      for (const s of skyStars) {
+        const local = Math.min(1, Math.max(0, (uAll - (s.delay || 0)) / Math.max(0.18, 1 - (s.delay || 0))));
+        const e = easeInCubic(local);
+        s.a += dt * (s.angRate != null ? s.angRate : 0.25);
+        const r0 = s.r0 != null ? s.r0 : Math.max(10, s.r || 40);
+        // Shrink toward candle; keep a small surrounding ring for ignition overlap
+        const rMin = 20 + (s.arm || 0) * 7 + (s.delay || 0) * 36;
+        s.r = lerp(r0, rMin, e);
+        const ang = s.a + galaxySpin * (1 + (s.arm || 0) * 0.035);
+        s.x = galaxyCx + Math.cos(ang) * s.r;
+        s.y = galaxyCy + Math.sin(ang) * s.r * 0.58;
+        // End floor ~0.24 so companions stay clearly visible into ignite overlap
+        const a0 = s.alpha0 != null ? s.alpha0 : 0.85;
+        s.alpha = lerp(a0, 0.24, e);
+        const b0 = s.brightness0 != null ? s.brightness0 : 82;
+        s.brightness = lerp(b0, 56, e);
+        s.tw += dt * 2.5 * (s.twSpeed || 1);
+        if (local > 0.92) s.settled = true;
+      }
+    }
+
+    function trimTrailForSettle(uAll) {
+      const trailCap = Math.max(8, Math.round(lerp(MAX_TRAIL, 10, easeInOut(uAll))));
+      while (trail.length > trailCap) trail.shift();
+      const fade = 0.35 + uAll * 1.1;
+      for (let i = 0; i < trail.length; i++) {
+        trail[i].a *= 1 - Math.min(0.85, fade * 0.016);
+      }
+    }
+
+    function leadReadyForCollapse(tipDist) {
+      const frac = leadArcFraction();
+      // MUST be on the final approach segment. tipDist alone is wrong — the journey
+      // spline can pass near the candle earlier while hundreds of px of path remain.
+      return frac >= 0.86 || (frac >= 0.82 && tipDist < 90);
+    }
+
     function updateSettle(now) {
       settleFrames += 1;
       ensureCakeHidden();
@@ -2037,80 +2165,106 @@
       }
       const dt = Math.max(0.016, motionElapsed - prev);
 
-      // Keep galaxy turning until seats exist / during early settle
+      // Cake still loading: keep the live galaxy turning — no freeze / hard cut
       if (!settleAssigned) {
         updateGalaxy(motionElapsed * 1000, now);
-        assignSettleTargets();
-        if (!settleAssigned && motionElapsed > 2) {
+        if (cakeReady) {
+          assignSettleTargets();
+        } else {
+          warmLiveTargetsAsync();
+        }
+        // Soft fallback seats only after cake is ready but tip/targets lagged
+        if (cakeReady && !settleAssigned && motionElapsed > 2) {
           liveTargets = sampleFallbackCakeTargets();
           assignSettleTargets();
         }
-        if (!settleAssigned && (motionElapsed > 5 || settleFrames > 30)) {
-          finishHandoff("settle-unassigned");
+        if (!settleAssigned && cakeReady && (motionElapsed > 8 || settleFrames > 90)) {
+          settleAssigned = true;
+          settleStart = now;
+          motionElapsed = 0;
+          if (leadStar) ensurePathEndsAtCandle();
         }
         return;
       }
-      // Own dt clock for settle motion (do not clobber lastGalaxyNow)
+
       lastGalaxyNow = now;
-      const elapsed = motionElapsed * 1000;
-      const uAll = Math.min(1, elapsed / SETTLE_MS);
-      // If we started on silhouette seats, snap destinations to live mesh once ready (early only).
-      if (settleUsedFallback && uAll < 0.28 && cakeReady) {
+      const tip = readCandleTipScreen();
+      const tipDist =
+        tip && leadStar ? Math.hypot(leadStar.x - tip.x, leadStar.y - tip.y) : 999;
+
+      if (leadStar) {
+        leadStar.alpha = 1;
+        leadStar.brightness = Math.max(leadStar.brightness || 96, 94);
+        updateLeadAlongPath(dt);
+      }
+
+      // Hold bright rotating galaxy until the lead is on final approach
+      if (!spiralCollapseStarted) {
+        holdGalaxySpin(dt);
+        trimTrailForSettle(0.05);
+        veilAlpha = Math.max(0.78, 0.9);
+        veil.style.opacity = String(veilAlpha);
+        root.style.background = "rgba(7,11,24,0.82)";
+        if (cakeReady && leadReadyForCollapse(tipDist)) {
+          spiralCollapseStarted = true;
+          spiralCollapseElapsed = 0;
+          spiralCollapseStartFrac = leadArcFraction();
+          captureSpiralMomentum();
+        } else if (cakeReady && motionElapsed > 22 && leadArcFraction() > 0.7) {
+          // Safety: collapse only if lead is at least late on the path
+          spiralCollapseStarted = true;
+          spiralCollapseElapsed = 0;
+          spiralCollapseStartFrac = leadArcFraction();
+          captureSpiralMomentum();
+        }
+        if (settleUsedFallback && cakeReady) {
+          warmLiveTargetsAsync();
+          if (liveTargets && liveTargets.length >= 80) {
+            assignSettleTargets({ keepProgress: true });
+          }
+        }
+        return;
+      }
+
+      spiralCollapseElapsed += dt;
+      const elapsed = spiralCollapseElapsed * 1000;
+      // Drive collapse mainly by lead progress so it finishes with arrival (no lone-star wait).
+      // If lead is already on the tip when collapse starts (common on mobile), use time ~1.5–2s.
+      const fracNow = leadArcFraction();
+      const leadSpan = Math.max(0.08, 1 - spiralCollapseStartFrac);
+      const leadU = Math.min(1, Math.max(0, (fracNow - spiralCollapseStartFrac) / leadSpan));
+      const timeU = Math.min(1, elapsed / SPIRAL_IN_MS);
+      const uAll =
+        spiralCollapseStartFrac >= 0.94
+          ? timeU
+          : Math.min(1, Math.max(leadU, timeU * 0.3));
+      if (settleUsedFallback && uAll < 0.35 && cakeReady) {
         warmLiveTargetsAsync();
         if (liveTargets && liveTargets.length >= 80) {
           assignSettleTargets({ keepProgress: true });
         }
       }
-      // Soft continue spin while early stars peel off
-      if (uAll < 0.45) galaxySpin += dt * 0.28;
 
-      const apply = (s) => {
-        const local = Math.min(1, Math.max(0, (uAll - s.delay) / Math.max(0.12, 1 - s.delay)));
-        const e = easeInOut(local);
-        s.x = lerp(s.fromX, s.tx, e);
-        s.y = lerp(s.fromY, s.ty, e);
-        if (local > 0.92) {
-          s.settled = true;
-          s.diamond = s.diamond || Math.random() < 0.12;
-        }
-        // Galaxy companions fade away — real cake stays blacked until candle ignite
-        const sil = 0.02 + local * 0.03;
-        s.alpha = Math.min(s.alpha != null ? s.alpha : 1, sil);
-        s.tw += dt * 2.5 * (s.twSpeed || 1);
-      };
-      for (const s of skyStars) {
-        if (s.tx == null) {
-          s.a += dt * 0.35;
-          s.r *= 1 - dt * 0.15;
-          s.x = galaxyCx + Math.cos(s.a + galaxySpin) * s.r;
-          s.y = galaxyCy + Math.sin(s.a + galaxySpin) * s.r * 0.58;
-          s.alpha *= 1 - dt * 0.9;
-          continue;
-        }
-        apply(s);
-      }
-      if (leadStar) {
-        updateLeadAlongPath(dt);
-        for (const t of trail) t.a *= 1 - dt * 0.55;
-      }
+      stepSpiralCompanions(dt, uAll);
+      trimTrailForSettle(uAll);
 
-      // Keep night cover until ignition — cake is particle-blacked underneath
+      // Night cover softens slightly but cake stays particle-blacked until ignite
       veilAlpha = Math.max(0.72, 0.92 - uAll * 0.12);
       veil.style.opacity = String(veilAlpha);
       root.style.background = "rgba(7,11,24,0.82)";
 
-      const tip = readCandleTipScreen();
-      const tipDist =
-        tip && leadStar ? Math.hypot(leadStar.x - tip.x, leadStar.y - tip.y) : 999;
-      // Star must physically reach the candle tip — no premature ignite / teleport
       const leadAtCandle = !!(tip && leadStar && tipDist < 10 && leadArcFraction() > 0.88);
-      if (cakeReady && leadAtCandle && settleFrames >= 8) {
+      // Begin ignition mid/late collapse so last sparkles still move (~300–500ms overlap)
+      const spiralReady = uAll >= Math.max(0.55, 1 - IGNITE_OVERLAP_MS / SPIRAL_IN_MS);
+      if (cakeReady && leadAtCandle && spiralReady && settleFrames >= 8) {
         beginIgnite();
-      } else if (cakeReady && tip && leadStar && leadArcFraction() >= 0.995 && tipDist < 22 && settleFrames >= 20) {
+      } else if (cakeReady && tip && leadStar && leadArcFraction() >= 0.995 && tipDist < 22 && spiralReady && settleFrames >= 20) {
         beginIgnite();
-      } else if (cakeReady && tip && leadStar && elapsed > SETTLE_MS + 10000 && tipDist < 48) {
+      } else if (cakeReady && tip && leadStar && leadAtCandle && elapsed > SPIRAL_IN_MS + 200) {
         beginIgnite();
-      } else if (cakeReady && elapsed > SETTLE_MS + 18000 && settleFrames >= 60) {
+      } else if (cakeReady && tip && leadStar && tipDist < 48 && elapsed > SPIRAL_IN_MS + 2500) {
+        beginIgnite();
+      } else if (cakeReady && motionElapsed > SETTLE_MS / 1000 + 18 && settleFrames >= 60) {
         finishHandoff("settle-timeout");
       }
     }
@@ -2122,7 +2276,10 @@
       if (tip && leadStar) {
         igniteFlash = 1;
       }
-      for (const s of skyStars) s.alpha *= 0.2;
+      // Do not crush companion alphas — overlap fade happens in updateIgnite
+      for (const s of skyStars) {
+        if (s.alpha != null && s.alpha > 0) s.alpha = Math.max(0.18, s.alpha);
+      }
       setPhase("ignite");
       igniteProgress = 0;
       // Ensure candle dims are ready; then igniteCakeFromCandle lights them
@@ -2134,6 +2291,8 @@
 
     function updateIgnite(now) {
       const elapsed = now - phaseStart;
+      const dt = Math.min(0.05, Math.max(0.012, lastGalaxyNow > 0 ? (now - lastGalaxyNow) / 1000 : 0.016));
+      lastGalaxyNow = now;
       igniteProgress = Math.min(1, elapsed / IGNITE_MS);
       igniteFlash = Math.max(0, igniteFlash - 0.035);
       igniteCakeFromCandle(igniteProgress);
@@ -2143,6 +2302,8 @@
           // Gentle merge into candle sparkle — no hard snap
           leadStar.x = lerp(leadStar.x, tip.x, 0.18);
           leadStar.y = lerp(leadStar.y, tip.y, 0.18);
+          galaxyCx = lerp(galaxyCx, tip.x, 0.12);
+          galaxyCy = lerp(galaxyCy, tip.y, 0.12);
         }
         // Fade lead into the live candle glint
         const hold = CANDLE_HOLD_MS / IGNITE_MS;
@@ -2150,8 +2311,25 @@
         leadStar.tw += 0.08;
         pushTrail(leadStar.x, leadStar.y, true);
         for (const t of trail) t.a *= 0.92;
+        const trailCap = Math.max(6, Math.round(lerp(24, 6, Math.min(1, elapsed / IGNITE_OVERLAP_MS))));
+        while (trail.length > trailCap) trail.shift();
       }
-      for (const s of skyStars) s.alpha *= 0.94;
+      // Overlap: last surrounding sparkles keep spiraling + fading into the candle
+      const overlapU = Math.min(1, elapsed / IGNITE_OVERLAP_MS);
+      if (overlapU < 1 || skyStars.some((s) => (s.alpha || 0) > 0.04)) {
+        galaxySpin += dt * 0.28 * (1 - overlapU);
+        for (const s of skyStars) {
+          s.a += dt * (s.angRate != null ? s.angRate : 0.25);
+          s.r = Math.max(2, (s.r != null ? s.r : 12) * (1 - dt * 1.35));
+          const ang = s.a + galaxySpin * (1 + (s.arm || 0) * 0.035);
+          s.x = galaxyCx + Math.cos(ang) * s.r;
+          s.y = galaxyCy + Math.sin(ang) * s.r * 0.58;
+          // Mild fade so companions remain visible across the ~450ms overlap
+          s.alpha = (s.alpha != null ? s.alpha : 0.2) * (1 - dt * 1.35);
+          if (s.brightness != null) s.brightness = Math.max(34, s.brightness * (1 - dt * 0.7));
+          s.tw += dt * 2.2;
+        }
+      }
       veilAlpha = Math.max(0, 0.4 * (1 - igniteProgress));
       veil.style.opacity = String(veilAlpha);
       root.style.background =
@@ -2340,7 +2518,12 @@
         motionElapsed = 0;
         // Leave lastGalaxyNow alone so the next updateGalaxy gets a real dt
         if (next === "galaxy") galaxyFrames = 0;
-        if (next === "settle") settleFrames = 0;
+        if (next === "settle") {
+          settleFrames = 0;
+          spiralCollapseStarted = false;
+          spiralCollapseElapsed = 0;
+          spiralCollapseStartFrac = 0;
+        }
         if (next === "ignite") igniteProgress = 0;
       }
     }
