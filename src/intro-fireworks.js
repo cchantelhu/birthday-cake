@@ -19,7 +19,7 @@
     const TOTAL_MS = 5600; // short fireworks show
     const LINE_FADE_MS = 520;
     const LINE_HOLD_MS = 4000;
-    const LINE_HOLD_FINAL_MS = 5000;
+    const LINE_HOLD_FINAL_MS = 3500;
     const LINE_MOVE_MS = 900;
     const LINE_FS_REGULAR = 25;
     const LINE_FS_FINAL = 29;
@@ -32,9 +32,12 @@
     const IGNITE_MS = CANDLE_HOLD_MS + ILLUMINATE_MS;
     const LEAD_SPEED = 78; // px/s — constant along the journey spline (post-heart)
     const LEAD_APPROACH_ARC = 0.12; // final arc fraction eases toward candle
-    // Heart completes ~1s into the final sentence hold (after its move-in).
+    // Heart closes at top cleft exactly when the final sentence hold ends.
     const HEART_COMPLETE_MS =
-      (4 - 1) * (LINE_MOVE_MS + LINE_HOLD_MS + LINE_FADE_MS) + LINE_MOVE_MS + 1000;
+      (4 - 1) * (LINE_MOVE_MS + LINE_HOLD_MS + LINE_FADE_MS) +
+      LINE_MOVE_MS +
+      LINE_HOLD_FINAL_MS;
+    const HEART_FADE_MS = 800; // dissolve completed heart while galaxy forms (~0.6–0.8s)
     const MAX_SKY = 680;
     const MAX_TRAIL = 110;
     const HEART_SAMPLES = 168; // framerate-independent heart outline glitter
@@ -383,6 +386,9 @@
     let leadStar = null;
     let trail = []; // thin trail behind the one lead star
     let heartTrail = []; // persistent golden sparkles revealing the heart outline
+    let heartFadeStart = 0; // performance.now when heart→galaxy dissolve begins
+    let heartFadeMul = 1; // 1 → 0 over HEART_FADE_MS while galaxy forms
+    let heartFadeU = 0; // eased 0→1 progress (capped per frame for low-FPS)
     let phaseStart = 0;
     let wordsPhaseStart = 0;
     let wordIndex = 0;
@@ -443,6 +449,7 @@
           pathMode,
           heartTrail: heartTrail.length,
           heartSamples: HEART_SAMPLES,
+          heartFadeMul,
           prog: phase === "words" ? heartProgressAt(performance.now()) : null,
           wordIndex,
           wordSub,
@@ -1509,10 +1516,9 @@
       const g = computeHeartGeom();
       const N = 72;
       const pts = [];
-      // Pure heart loop starting at the bottom tip so the parked lead (after
-      // completion) rests below the pact text instead of on the cleft.
+      // Start/end at the top cleft (t=0) where the two upper curves meet; one full rotation.
       for (let i = 0; i <= N; i++) {
-        const t = Math.PI + (i / N) * Math.PI * 2;
+        const t = (i / N) * Math.PI * 2;
         pts.push(heartPoint(t, g.cx, g.cy, g.sx, g.sy));
       }
       motionPath = pts;
@@ -1581,7 +1587,7 @@
       return 1;
     }
 
-    /** Sync to sentence state machine so the outline closes ~1s into the final hold. */
+    /** Sync to sentence state machine — outline closes when the final hold ends. */
     function heartProgressAt(now) {
       let elapsed = 0;
       for (let i = 0; i < wordIndex; i++) {
@@ -1596,10 +1602,63 @@
       return Math.min(1, elapsed / HEART_COMPLETE_MS);
     }
 
+    function updateHeartFade(now) {
+      if (!heartFadeStart) return;
+      const uWall = Math.min(1, Math.max(0, (now - heartFadeStart) / HEART_FADE_MS));
+      // Cap per-frame progress so a stalled RAF cannot skip the whole dissolve.
+      heartFadeU = Math.min(1, Math.max(heartFadeU, Math.min(uWall, heartFadeU + 0.14)));
+      heartFadeMul = 1 - heartFadeU;
+      // Optional dissolve capture when URL has captureFade=1 (verification only).
+      if (
+        /(?:\?|&)captureFade=1(?:&|$)/.test(location.search || "") &&
+        !window.__heartFadeShot &&
+        heartFadeMul < 0.98 &&
+        heartFadeMul >= 0.12 &&
+        heartTrail.length > 20
+      ) {
+        try {
+          window.__heartFadeShot = {
+            fade: heartFadeMul,
+            trail: heartTrail.length,
+            dataUrl: canvas.toDataURL("image/png"),
+          };
+        } catch (_) {}
+      }
+      if (heartFadeU >= 1) {
+        heartTrail = [];
+        heartFadeStart = 0;
+        heartFadeMul = 0;
+        heartFadeU = 0;
+      }
+    }
+
+    /** Heart closes at top cleft → galaxy begins immediately; lead keeps flowing. */
+    function beginHeartToGalaxy(now) {
+      const lx = leadStar ? leadStar.x : W * 0.5;
+      const ly = leadStar ? leadStar.y : H * 0.42;
+      hideLine();
+      heartFadeStart = now != null ? now : performance.now();
+      heartFadeMul = 1;
+      heartFadeU = 0;
+      // Keep completed heart visible while it dissolves into the spiral.
+      seedGalaxyFromTrail({ keepHeart: true });
+      rebuildMotionPath(lx, ly);
+      leadArc = 0;
+      ensurePathEndsAtCandle();
+      // Nudge a tiny step so the lead doesn't sit still on the first galaxy frame.
+      if (leadStar && pathTotalArc > 1) {
+        leadArc = Math.min(pathTotalArc, LEAD_SPEED * 0.016);
+        const p = samplePathByArc(leadArc);
+        leadStar.x = p.x;
+        leadStar.y = p.y;
+      }
+      setPhase("galaxy");
+    }
+
     function updateLeadAlongPath(dt, now) {
       if (!leadStar) return;
       if (pathMode === "heart") {
-        // Time-paced heart reveal so the outline closes ~1s into the final sentence.
+        // Time-paced heart reveal — lead keeps moving through the whole final sentence.
         const prog = heartProgressAt(now != null ? now : performance.now());
         leadArc = prog * pathTotalArc;
         const p = samplePathByArc(leadArc);
@@ -2091,22 +2150,27 @@
       leadStar.fromY = leadStar.y;
     }
 
-    function seedGalaxyFromTrail() {
+    function seedGalaxyFromTrail(opts) {
       // Heart/golden trail dissolves into galaxy center + lead arm phase —
       // do NOT stamp trail points as a visible polyline (that caused streaks / rings).
       // Bias center toward screen middle so the spiral reads as a centered galaxy
+      const keepHeart = opts && opts.keepHeart;
       const g = heartGeom || computeHeartGeom();
       const lx = leadStar ? leadStar.x : g.cx;
       const ly = leadStar ? leadStar.y : g.cy;
       galaxyCx = lerp(g.cx, W * 0.5, 0.35);
       galaxyCy = lerp(g.cy, H * 0.4, 0.4);
-      // Nudge slightly toward where the heart/lead finished
+      // Nudge slightly toward where the heart/lead finished (top cleft)
       galaxyCx = lerp(galaxyCx, lx, 0.25);
       galaxyCy = lerp(galaxyCy, ly, 0.2);
       galaxySpin = 0;
       if (leadStar) trail = [{ x: leadStar.x, y: leadStar.y, a: 1 }];
       else trail = [];
-      heartTrail = []; // dissolve heart outline into the spiral
+      if (!keepHeart) {
+        heartTrail = [];
+        heartFadeMul = 0;
+        heartFadeStart = 0;
+      }
 
       // Clear firework debris entirely — no scattered rainbow remnants
       particles.length = 0;
@@ -2669,10 +2733,12 @@
     function drawTrail() {
       ctx.save();
       // Persistent golden heart outline (soft stroke + cake-style sparkles)
-      if (heartTrail.length > 1) {
+      // heartFadeMul dissolves the completed heart into the forming galaxy.
+      if (heartTrail.length > 1 && heartFadeMul > 0.02) {
         const tNow = performance.now() * 0.001;
+        const fade = heartFadeMul;
         // Delicate continuous gold ribbon under the glitter
-        ctx.globalAlpha = 0.4;
+        ctx.globalAlpha = 0.4 * fade;
         ctx.strokeStyle = "rgba(255, 214, 140, 0.98)";
         ctx.lineWidth = 1.55;
         ctx.lineJoin = "round";
@@ -2683,11 +2749,15 @@
           if (i === 0) ctx.moveTo(pt.x, pt.y);
           else ctx.lineTo(pt.x, pt.y);
         }
+        // Close the cleft when the outline is complete
+        if (heartTrail.length >= HEART_SAMPLES - 1) {
+          ctx.lineTo(heartTrail[0].x, heartTrail[0].y);
+        }
         ctx.stroke();
         for (let i = 0; i < heartTrail.length; i++) {
           const pt = heartTrail[i];
           const tw = 0.78 + Math.sin((pt.tw || 0) + tNow * 3.2) * 0.22;
-          const alpha = (pt.life || 0) * 0.78 * (pt.s || 1) * tw;
+          const alpha = (pt.life || 0) * 0.78 * (pt.s || 1) * tw * fade;
           if (alpha < 0.03) continue;
           const sz = (0.95 + (pt.s || 1) * 0.55) * (0.9 + tw * 0.15);
           ctx.globalAlpha = alpha;
@@ -2887,6 +2957,11 @@
         } else if (wordSub === "hold") {
           warmLiveTargetsAsync();
           if (elapsed >= lineHoldMs()) {
+            // Final sentence ends as the heart closes at the top cleft → galaxy now.
+            if (wordIndex === LINES.length - 1) {
+              beginHeartToGalaxy(now);
+              return;
+            }
             wordSub = "out";
             phaseStart = now;
             hideLine();
@@ -2896,14 +2971,8 @@
           if (elapsed >= LINE_FADE_MS) {
             wordIndex += 1;
             if (wordIndex >= LINES.length) {
-              // Last line faded — heart trail dissolves; rebuild journey to candle
-              const lx = leadStar ? leadStar.x : W * 0.5;
-              const ly = leadStar ? leadStar.y : H * 0.42;
-              seedGalaxyFromTrail();
-              rebuildMotionPath(lx, ly);
-              leadArc = 0;
-              ensurePathEndsAtCandle();
-              setPhase("galaxy");
+              // Safety path (should normally enter via final-hold close)
+              beginHeartToGalaxy(now);
             } else {
               showLine(wordIndex);
               snapshotLead();
@@ -2917,6 +2986,7 @@
       if (phase === "galaxy") {
         galaxyFrames += 1;
         ensureCakeHidden();
+        updateHeartFade(now);
         // Catch up toward wall time; go faster only when badly behind (sparse FPS)
         const wall = Math.max(0, (now - phaseStart) / 1000);
         const behind = wall - motionElapsed;
