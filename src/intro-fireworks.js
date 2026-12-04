@@ -962,26 +962,48 @@
       try {
         cloud.updateMatrixWorld(true);
       } catch (_) {}
-      const worldM = cloud.matrixWorld && cloud.matrixWorld.elements;
-      if (!worldM) return null;
       const count = cloud.count | 0;
+      if (count < 10) return null;
       const arr = cloud.instanceMatrix.array;
       const ys = new Float32Array(count);
-      const matrices = new Float32Array(arr); // full backup for scale restore
       let minY = Infinity;
       let maxY = -Infinity;
+      let nonzero = 0;
+      // Use LOCAL instance Y — cake particles are stacked on local Y (la span).
+      // World projection can read all-zeros if captured before the cake RAF writes seats.
       for (let i = 0; i < count; i++) {
-        const o = i * 16;
-        const wp = mulMat4Point(worldM, arr[o + 12], arr[o + 13], arr[o + 14]);
-        ys[i] = wp.y;
-        if (wp.y < minY) minY = wp.y;
-        if (wp.y > maxY) maxY = wp.y;
+        const ly = arr[i * 16 + 13];
+        ys[i] = ly;
+        if (ly < minY) minY = ly;
+        if (ly > maxY) maxY = ly;
+        if (Math.abs(ly) > 0.01 || Math.abs(arr[i * 16 + 12]) > 0.01) nonzero += 1;
+      }
+      if (!(maxY > minY) || nonzero < count * 0.05) {
+        // Matrices not populated yet — known v3 cake local Y span ≈ ±la/2
+        minY = -CAKE_LA / 2;
+        maxY = CAKE_LA / 2;
       }
       let colors = null;
       if (cloud.instanceColor && cloud.instanceColor.array) {
         colors = new Float32Array(cloud.instanceColor.array);
       }
-      return { cloud, colors, matrices, ys, minY, maxY, count };
+      return { cloud, colors, ys, minY, maxY, count };
+    }
+
+    function refreshParticleLitState(force) {
+      const st = getR3FState();
+      if (!st || !st.scene) return particleLitState;
+      const parts = findCandleParts(st.scene, !!force);
+      if (!parts || !parts.cloud) return particleLitState;
+      const next = captureParticleLitState(parts.cloud);
+      if (!next) return particleLitState;
+      const spanOk = next.maxY - next.minY > 1;
+      if (!particleLitState || force || spanOk) {
+        if (particleLitState && particleLitState.colors && !next.colors) next.colors = particleLitState.colors;
+        particleLitState = next;
+      }
+      if (parts.cloud.material) installIntroHeightClip(parts.cloud.material);
+      return particleLitState;
     }
 
     /**
@@ -1003,12 +1025,13 @@
         );
         shader.vertexShader = shader.vertexShader.replace(
           "#include <project_vertex>",
-          `#include <project_vertex>
+          `vec4 introWp = vec4( transformed, 1.0 );
 #ifdef USE_INSTANCING
-  vIntroWorldY = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).y;
-#else
-  vIntroWorldY = (modelMatrix * vec4(transformed, 1.0)).y;
-#endif`
+  introWp = instanceMatrix * introWp;
+#endif
+  introWp = modelMatrix * introWp;
+  vIntroWorldY = introWp.y;
+#include <project_vertex>`
         );
         shader.fragmentShader = shader.fragmentShader.replace(
           "void main() {",
@@ -1057,27 +1080,35 @@
     }
 
     function illuminateParticlesByHeight(spread) {
+      // Recapture heights once cake RAF has written real instance seats
+      refreshParticleLitState(false);
       if (!particleLitState || !particleLitState.cloud) return;
-      const { cloud, minY, maxY } = particleLitState;
+      let { cloud, minY, maxY } = particleLitState;
+      if (!(maxY - minY > 1)) {
+        refreshParticleLitState(true);
+        if (!particleLitState) return;
+        minY = particleLitState.minY;
+        maxY = particleLitState.maxY;
+        cloud = particleLitState.cloud;
+      }
       const mat = cloud.material;
       if (!mat) return;
       installIntroHeightClip(mat);
       const span = Math.max(0.001, maxY - minY);
       // spread 0 → cutoff above cake (all discarded); 1 → below cake (all visible)
-      const cutoff = maxY + span * 0.02 - span * 1.04 * spread;
+      const cutoff = maxY + span * 0.04 - span * 1.08 * spread;
       if (spread <= 0.001) {
         cloud.visible = false;
-        setIntroCutY(mat, 1e6);
+        setIntroCutY(mat, maxY + span + 1);
         return;
       }
       cloud.visible = true;
       setIntroCutY(mat, cutoff);
-      const rest = mat.userData.__introRest || { emissiveIntensity: 1.55, opacity: 0.96 };
-      rememberMatRest(mat);
+      const rest = rememberMatRest(mat) || { emissiveIntensity: 1.55, opacity: 0.96 };
       mat.emissiveIntensity = rest.emissiveIntensity;
       mat.opacity = rest.opacity;
       if (mat.userData.shader && mat.userData.shader.uniforms && mat.userData.shader.uniforms.uSparkle) {
-        mat.userData.shader.uniforms.uSparkle.value = lerp(0.4, 2.85, Math.min(1, spread * 1.1));
+        mat.userData.shader.uniforms.uSparkle.value = lerp(0.5, 2.85, Math.min(1, spread * 1.05));
       }
     }
 
@@ -1135,10 +1166,10 @@
       document.documentElement.classList.remove("intro-cake-igniting");
       try {
         if (on) {
-          if (!particleLitState || particleLitState.cloud !== parts.cloud) {
-            particleLitState = captureParticleLitState(parts.cloud);
-          }
+          refreshParticleLitState(true);
+          if (parts.cloud && parts.cloud.material) installIntroHeightClip(parts.cloud.material);
           if (particleLitState) blackoutCakeParticles(particleLitState);
+          else blackoutCakeParticles({ cloud: parts.cloud, count: parts.cloud.count | 0 });
           hidePartyDecorations(st.scene);
           // Candle stays dark until the lead star arrives
           for (const key of ["flame", "sparkler", "candleBody"]) {
@@ -2073,6 +2104,7 @@
       igniteProgress = 0;
       // Ensure candle dims are ready; then igniteCakeFromCandle lights them
       if (!candleDimmed) applyCakeIntroDim(true);
+      refreshParticleLitState(true);
       document.documentElement.classList.add("intro-cake-igniting");
       document.documentElement.classList.remove("intro-cake-dimming");
     }
