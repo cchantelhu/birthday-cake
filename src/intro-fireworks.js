@@ -1606,11 +1606,12 @@
       const u = Math.min(1, Math.max(0, (now - heartFadeStart) / HEART_FADE_MS));
       // Linear dissolve so the completed heart stays briefly readable into the galaxy.
       heartFadeMul = 1 - u;
-      // One-shot mid-dissolve capture for verification (read via window.__heartFadeShot).
+      // Optional mid-dissolve capture when URL has captureFade=1 (verification only).
       if (
+        /(?:\?|&)captureFade=1(?:&|$)/.test(location.search || "") &&
         !window.__heartFadeShot &&
-        heartFadeMul <= 0.7 &&
-        heartFadeMul >= 0.35 &&
+        heartFadeMul <= 0.75 &&
+        heartFadeMul >= 0.3 &&
         heartTrail.length > 20
       ) {
         try {
