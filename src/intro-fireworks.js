@@ -984,41 +984,70 @@
       return { cloud, colors, matrices, ys, minY, maxY, count };
     }
 
-    function setInstanceScale(arr, index, sx, sy, sz) {
-      const o = index * 16;
-      // Assume axis-aligned basis in backup; write diagonal scale into columns
-      arr[o] = sx;
-      arr[o + 1] = 0;
-      arr[o + 2] = 0;
-      arr[o + 4] = 0;
-      arr[o + 5] = sy;
-      arr[o + 6] = 0;
-      arr[o + 8] = 0;
-      arr[o + 9] = 0;
-      arr[o + 10] = sz;
-      // translation untouched
+    /**
+     * Cake useFrame rewrites instance matrices every frame, so scale hacks don't stick.
+     * Install a per-particle world-Y discard uniform into the diamond glitter material.
+     */
+    function installIntroHeightClip(mat) {
+      if (!mat || mat.userData.__introClipInstalled) return;
+      mat.userData.__introClipInstalled = true;
+      const prevCompile = mat.onBeforeCompile;
+      const prevKey = mat.customProgramCacheKey ? mat.customProgramCacheKey.bind(mat) : null;
+      mat.onBeforeCompile = (shader) => {
+        if (typeof prevCompile === "function") prevCompile(shader);
+        shader.uniforms.uIntroCutY = { value: 1e6 };
+        mat.userData.uIntroCutY = shader.uniforms.uIntroCutY;
+        shader.vertexShader = shader.vertexShader.replace(
+          "void main() {",
+          "varying float vIntroWorldY;\nvoid main() {"
+        );
+        shader.vertexShader = shader.vertexShader.replace(
+          "#include <project_vertex>",
+          `#include <project_vertex>
+#ifdef USE_INSTANCING
+  vIntroWorldY = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).y;
+#else
+  vIntroWorldY = (modelMatrix * vec4(transformed, 1.0)).y;
+#endif`
+        );
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "void main() {",
+          "varying float vIntroWorldY;\nuniform float uIntroCutY;\nvoid main() {"
+        );
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <clipping_planes_fragment>",
+          `#include <clipping_planes_fragment>
+  if (vIntroWorldY < uIntroCutY) discard;`
+        );
+        mat.userData.shader = shader;
+      };
+      mat.customProgramCacheKey = () =>
+        (prevKey ? prevKey() : "diamond") + "|intro-cut-y-v1";
+      mat.needsUpdate = true;
+    }
+
+    function setIntroCutY(mat, y) {
+      if (!mat) return;
+      if (mat.userData.uIntroCutY) {
+        mat.userData.uIntroCutY.value = y;
+        return;
+      }
+      if (mat.userData.shader && mat.userData.shader.uniforms && mat.userData.shader.uniforms.uIntroCutY) {
+        mat.userData.shader.uniforms.uIntroCutY.value = y;
+        mat.userData.uIntroCutY = mat.userData.shader.uniforms.uIntroCutY;
+      }
     }
 
     function blackoutCakeParticles(state) {
       if (!state || !state.cloud) return;
       const cloud = state.cloud;
-      const count = state.count;
-      const arr = cloud.instanceMatrix.array;
-      // Scale every particle to 0 — glitter shader still emits if geometry is visible
-      for (let i = 0; i < count; i++) {
-        const o = i * 16;
-        arr[o] = arr[o + 1] = arr[o + 2] = 0;
-        arr[o + 4] = arr[o + 5] = arr[o + 6] = 0;
-        arr[o + 8] = arr[o + 9] = arr[o + 10] = 0;
-      }
-      cloud.instanceMatrix.needsUpdate = true;
-      if (cloud.instanceColor && cloud.instanceColor.array) {
-        cloud.instanceColor.array.fill(0);
-        cloud.instanceColor.needsUpdate = true;
-      }
+      // Fully hide until height reveal begins (matrices are overwritten by cake RAF)
+      cloud.visible = false;
       if (cloud.material) {
         const mat = cloud.material;
         rememberMatRest(mat);
+        installIntroHeightClip(mat);
+        setIntroCutY(mat, 1e6);
         mat.emissiveIntensity = 0.02;
         mat.opacity = 0.02;
         if (mat.userData.shader && mat.userData.shader.uniforms && mat.userData.shader.uniforms.uSparkle) {
@@ -1029,70 +1058,26 @@
 
     function illuminateParticlesByHeight(spread) {
       if (!particleLitState || !particleLitState.cloud) return;
-      const { cloud, colors, matrices, ys, minY, maxY, count } = particleLitState;
+      const { cloud, minY, maxY } = particleLitState;
+      const mat = cloud.material;
+      if (!mat) return;
+      installIntroHeightClip(mat);
       const span = Math.max(0.001, maxY - minY);
-      // spread 0 → nothing; 1 → all lit. Cutoff descends from top.
-      const cutoff = maxY - span * spread;
-      const soft = span * 0.08;
-      const tmp = makeColor(0, 0, 0);
-      const canSet = typeof cloud.setColorAt === "function";
-      const dest = cloud.instanceMatrix.array;
-      for (let i = 0; i < count; i++) {
-        const y = ys[i];
-        let k = (y - (cutoff - soft)) / (soft * 2);
-        if (k < 0) k = 0;
-        else if (k > 1) k = 1;
-        k = k * k * (3 - 2 * k);
-        const o = i * 16;
-        if (k < 0.02) {
-          dest[o] = dest[o + 1] = dest[o + 2] = 0;
-          dest[o + 4] = dest[o + 5] = dest[o + 6] = 0;
-          dest[o + 8] = dest[o + 9] = dest[o + 10] = 0;
-          dest[o + 12] = matrices[o + 12];
-          dest[o + 13] = matrices[o + 13];
-          dest[o + 14] = matrices[o + 14];
-          dest[o + 15] = matrices[o + 15];
-        } else {
-          // Restore original basis * soft scale-in
-          for (let c = 0; c < 16; c++) dest[o + c] = matrices[o + c];
-          if (k < 0.999) {
-            const s = 0.15 + 0.85 * k;
-            dest[o] *= s;
-            dest[o + 1] *= s;
-            dest[o + 2] *= s;
-            dest[o + 4] *= s;
-            dest[o + 5] *= s;
-            dest[o + 6] *= s;
-            dest[o + 8] *= s;
-            dest[o + 9] *= s;
-            dest[o + 10] *= s;
-          }
-        }
-        if (colors && cloud.instanceColor) {
-          const co = i * 3;
-          if (canSet) {
-            tmp.setRGB(colors[co] * k, colors[co + 1] * k, colors[co + 2] * k);
-            cloud.setColorAt(i, tmp);
-          } else {
-            const carr = cloud.instanceColor.array;
-            carr[co] = colors[co] * k;
-            carr[co + 1] = colors[co + 1] * k;
-            carr[co + 2] = colors[co + 2] * k;
-          }
-        }
+      // spread 0 → cutoff above cake (all discarded); 1 → below cake (all visible)
+      const cutoff = maxY + span * 0.02 - span * 1.04 * spread;
+      if (spread <= 0.001) {
+        cloud.visible = false;
+        setIntroCutY(mat, 1e6);
+        return;
       }
-      cloud.instanceMatrix.needsUpdate = true;
-      if (cloud.instanceColor) cloud.instanceColor.needsUpdate = true;
-      if (cloud.material) {
-        const mat = cloud.material;
-        const rest = mat.userData.__introRest || { emissiveIntensity: 1.55, opacity: 0.96 };
-        // Material fully on once any band is lighting — visibility is per-particle via scale
-        const on = spread > 0.001 ? 1 : 0;
-        mat.emissiveIntensity = lerp(0.02, rest.emissiveIntensity, on);
-        mat.opacity = lerp(0.02, rest.opacity, on);
-        if (mat.userData.shader && mat.userData.shader.uniforms && mat.userData.shader.uniforms.uSparkle) {
-          mat.userData.shader.uniforms.uSparkle.value = lerp(0.02, 2.85, Math.min(1, spread * 1.2));
-        }
+      cloud.visible = true;
+      setIntroCutY(mat, cutoff);
+      const rest = mat.userData.__introRest || { emissiveIntensity: 1.55, opacity: 0.96 };
+      rememberMatRest(mat);
+      mat.emissiveIntensity = rest.emissiveIntensity;
+      mat.opacity = rest.opacity;
+      if (mat.userData.shader && mat.userData.shader.uniforms && mat.userData.shader.uniforms.uSparkle) {
+        mat.userData.shader.uniforms.uSparkle.value = lerp(0.4, 2.85, Math.min(1, spread * 1.1));
       }
     }
 
@@ -1173,7 +1158,7 @@
             parts.candleLight.visible = false;
             parts.candleLight.intensity = 0;
           }
-          if (parts.cloud) parts.cloud.visible = true;
+          // cloud.visible handled by blackoutCakeParticles (false until height reveal)
           cakeHidden = true;
           candleDimmed = true;
           return true;
@@ -1254,11 +1239,15 @@
       const st = getR3FState();
       if (!st || !st.scene) return;
       const parts = findCandleParts(st.scene);
-      if (particleLitState && particleLitState.cloud && particleLitState.colors) {
+      if (particleLitState && particleLitState.cloud) {
         const { cloud, colors, count } = particleLitState;
-        if (cloud.instanceColor && cloud.instanceColor.array) {
+        cloud.visible = true;
+        if (colors && cloud.instanceColor && cloud.instanceColor.array) {
           cloud.instanceColor.array.set(colors.subarray(0, count * 3));
           cloud.instanceColor.needsUpdate = true;
+        }
+        if (cloud.material) {
+          setIntroCutY(cloud.material, -1e6); // show all particles
         }
       }
       if (parts) {
@@ -1271,8 +1260,11 @@
           const rest = mat.userData.__introRest;
           mat.emissiveIntensity = rest.emissiveIntensity;
           mat.opacity = rest.opacity;
-          if (key === "cloud" && mat.userData.shader && mat.userData.shader.uniforms && mat.userData.shader.uniforms.uSparkle) {
-            mat.userData.shader.uniforms.uSparkle.value = 2.85;
+          if (key === "cloud") {
+            setIntroCutY(mat, -1e6);
+            if (mat.userData.shader && mat.userData.shader.uniforms && mat.userData.shader.uniforms.uSparkle) {
+              mat.userData.shader.uniforms.uSparkle.value = 2.85;
+            }
           }
         }
         if (parts.candleLight) {
