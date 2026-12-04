@@ -1605,6 +1605,21 @@
       if (!heartFadeStart) return;
       const u = Math.min(1, Math.max(0, (now - heartFadeStart) / HEART_FADE_MS));
       heartFadeMul = 1 - easeOutCubic(u);
+      // One-shot mid-dissolve capture for verification (read via window.__heartFadeShot).
+      if (
+        !window.__heartFadeShot &&
+        heartFadeMul <= 0.62 &&
+        heartFadeMul >= 0.38 &&
+        heartTrail.length > 20
+      ) {
+        try {
+          window.__heartFadeShot = {
+            fade: heartFadeMul,
+            trail: heartTrail.length,
+            dataUrl: canvas.toDataURL("image/png"),
+          };
+        } catch (_) {}
+      }
       if (u >= 1) {
         heartTrail = [];
         heartFadeStart = 0;
