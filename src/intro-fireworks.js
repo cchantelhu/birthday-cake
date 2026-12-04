@@ -5,7 +5,8 @@
  *   1) short fireworks; last burst sparks fade; ONE bright diamond lead spark
  *   2) pact lines (shiny italic serif); lead traces a heart around the text with
  *      a golden sparkle trail for the full four-sentence hold
- *   3) heart trail dissolves into spiral galaxy → settle → candle (unchanged)
+ *   3) heart closes at top cleft; lead parks as galaxy center; stars rotate then
+ *      contract (time-based) toward candle tip with whole-galaxy nudge → ignite
  *   4) real cake prepped during intro; settle destinations = ACTUAL InstancedMesh
  *      particle seats from that v3 instance (outer arm → widest tier first;
  *      remaining sweep up; pick up gold + diamond glints; lead settles TOP last)
@@ -25,6 +26,7 @@
     const LINE_FS_FINAL = 29;
     const GALAXY_GROW_MS = 5200;
     const SETTLE_MS = 7200;
+    const GALAXY_HOLD_MS = 1600; // rotate around parked lead before contraction
     const SPIRAL_IN_MS = 1800; // galaxy collapse toward candle (~1.5–2s)
     const IGNITE_OVERLAP_MS = 450; // keep sparkles moving into candle ignition
     const CANDLE_HOLD_MS = 400;
@@ -395,12 +397,15 @@
     let wordSub = "in"; // in | hold | out
     let lineShownAt = 0;
     let heartGeom = null; // { cx, cy, sx, sy, innerW }
-    let pathMode = "journey"; // "heart" during words, then "journey" to candle
+    let pathMode = "heart"; // "heart" | "parked" after heart close (no journey arc)
     let settleAssigned = false;
     let settleStart = 0;
     let spiralCollapseStarted = false;
     let spiralCollapseElapsed = 0;
-    let spiralCollapseStartFrac = 0;
+    let spiralCollapseStartFrac = 0; // unused (kept for probe compat)
+    let galaxyHomeCx = 0; // galaxy center when contraction starts
+    let galaxyHomeCy = 0;
+    let galaxyHoldElapsed = 0; // time spinning around parked lead before collapse
     let handoffWatch = 0;
     let lastPhaseChangeAt = Date.now();
     let lastPhaseSeen = phase;
@@ -483,6 +488,7 @@
               : 0;
         return {
           phase,
+          pathMode,
           wordSub,
           wordIndex,
           sky: skyStars.length,
@@ -493,6 +499,9 @@
           settleAssigned,
           spiralCollapseStarted,
           spiralU,
+          galaxyCx,
+          galaxyCy,
+          galaxyHoldElapsed,
           cakeReady,
           lead: leadStar
             ? {
@@ -1491,9 +1500,13 @@
     function computeHeartGeom() {
       const m = Math.min(W, H);
       const narrow = W < 520;
-      const cx = W * 0.5;
-      // Slightly below vertical center so pact text can sit in the wider lobe band.
-      const cy = H * 0.52;
+      // Prefer anchoring the top cleft on the projected candle tip when known,
+      // so the parked lead already sits near the candle. Fallback: screen center.
+      // At t=0: x=0, yMath=13-5-2-1=5 → cleft at (cx, cy - 5*sy).
+      const tip = readCandleTipScreen();
+      const yMath0 = 5;
+      let cx = W * 0.5;
+      let cy = H * 0.52;
       // Large enough that desktop ~25/29px italic fits inside with clearance;
       // mobile auto-fits down. Cap so lobes stay on-screen.
       let sx = m * (narrow ? 0.03 : 0.031);
@@ -1503,6 +1516,19 @@
         const k = maxHeartW / (32 * sx);
         sx *= k;
         sy *= k;
+      }
+      if (tip && Number.isFinite(tip.x) && Number.isFinite(tip.y)) {
+        cx = tip.x;
+        cy = tip.y + yMath0 * sy;
+        // Keep lobes on-screen after tip anchoring.
+        const maxHalfH = Math.min(cy - 8, H - cy - 8);
+        const heartHalfH = 17 * sy; // approx max |yMath|
+        if (heartHalfH > maxHalfH && maxHalfH > 20) {
+          const k = maxHalfH / heartHalfH;
+          sx *= k;
+          sy *= k;
+          cy = tip.y + yMath0 * sy;
+        }
       }
       const heartW = 32 * sx;
       const innerW = Math.min(W * 0.92, heartW * (narrow ? 0.88 : 0.78));
@@ -1564,6 +1590,8 @@
 
     /** Nudge only the final approach tip — never rebuild the whole route mid-flight. */
     function ensurePathEndsAtCandle() {
+      // Parked post-heart flow has no journey path; contraction translates the galaxy.
+      if (pathMode === "parked") return;
       const tip = readCandleTipScreen();
       if (!tip || motionPath.length < 3) return;
       const end = motionPath[motionPath.length - 1];
@@ -1632,31 +1660,44 @@
       }
     }
 
-    /** Heart closes at top cleft → galaxy begins immediately; lead keeps flowing. */
+    /** Keep the lead parked at the galaxy center (brightest, gently sparkling). */
+    function parkLeadAtGalaxyCenter(dt) {
+      if (!leadStar) return;
+      leadStar.x = galaxyCx;
+      leadStar.y = galaxyCy;
+      leadStar.r = 0;
+      leadStar.a = 0;
+      leadStar.alpha = 1;
+      leadStar.brightness = Math.max(96, leadStar.brightness || 96);
+      leadStar.tw += (dt != null ? dt : 0.016) * 2.4 * (leadStar.twSpeed || 1);
+      pushTrail(leadStar.x, leadStar.y, true);
+      for (let i = 0; i < trail.length; i++) trail[i].a *= 1 - (dt != null ? dt : 0.016) * 0.5;
+    }
+
+    /** Heart closes at top cleft → galaxy begins; lead stays put as the center. */
     function beginHeartToGalaxy(now) {
-      const lx = leadStar ? leadStar.x : W * 0.5;
-      const ly = leadStar ? leadStar.y : H * 0.42;
       hideLine();
       heartFadeStart = now != null ? now : performance.now();
       heartFadeMul = 1;
       heartFadeU = 0;
-      // Keep completed heart visible while it dissolves into the spiral.
-      seedGalaxyFromTrail({ keepHeart: true });
-      rebuildMotionPath(lx, ly);
+      pathMode = "parked";
+      motionPath = [];
+      pathTable = [];
+      pathTotalArc = 1;
       leadArc = 0;
-      ensurePathEndsAtCandle();
-      // Nudge a tiny step so the lead doesn't sit still on the first galaxy frame.
-      if (leadStar && pathTotalArc > 1) {
-        leadArc = Math.min(pathTotalArc, LEAD_SPEED * 0.016);
-        const p = samplePathByArc(leadArc);
-        leadStar.x = p.x;
-        leadStar.y = p.y;
-      }
+      // Keep completed heart visible while it dissolves into the spiral.
+      // No rebuildMotionPath journey — lead remains at the heart close point.
+      seedGalaxyFromTrail({ keepHeart: true, centerOnLead: true });
+      parkLeadAtGalaxyCenter(0);
       setPhase("galaxy");
     }
 
     function updateLeadAlongPath(dt, now) {
       if (!leadStar) return;
+      if (pathMode === "parked") {
+        parkLeadAtGalaxyCenter(dt);
+        return leadStar;
+      }
       if (pathMode === "heart") {
         // Time-paced heart reveal — lead keeps moving through the whole final sentence.
         const prog = heartProgressAt(now != null ? now : performance.now());
@@ -1672,6 +1713,7 @@
         maybeSyncShineWithStar(p.x, p.y);
         return p;
       }
+      // Legacy journey path (unused after heart→parked flow)
       ensurePathEndsAtCandle();
       const pos = samplePathByArc(leadArc);
       const spd = LEAD_SPEED * leadSpeedScale(pos.u);
@@ -1682,16 +1724,11 @@
       leadStar.spin = ang;
       leadStar.x = p.x;
       leadStar.y = p.y;
-      // Soft natural trail fade (older points only — tip stays bright)
       for (let i = 0; i < trail.length; i++) {
         trail[i].a *= 1 - dt * 0.4;
       }
       pushTrail(p.x, p.y, false);
       return p;
-    }
-
-    function leadArcFraction() {
-      return pathTotalArc > 0 ? leadArc / pathTotalArc : 0;
     }
 
     function resize() {
@@ -1701,12 +1738,14 @@
       canvas.width = Math.round(W * dpr);
       canvas.height = Math.round(H * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (leadStar || motionPath.length) {
-        if (pathMode === "heart" || phase === "words") {
+      if (pathMode === "heart" || phase === "words") {
+        if (leadStar || motionPath.length) {
           rebuildHeartPath(leadStar ? leadStar.x : null, leadStar ? leadStar.y : null);
-        } else {
-          rebuildMotionPath();
         }
+      } else if (pathMode === "parked" && leadStar) {
+        // Keep galaxy centered on the parked lead through resize.
+        galaxyCx = leadStar.x;
+        galaxyCy = leadStar.y;
       }
       if (phase === "words" && wordSub !== "out") fitAndShowLine(wordIndex, false);
       else if (heartGeom) placePactTextInHeart();
@@ -2153,16 +2192,24 @@
     function seedGalaxyFromTrail(opts) {
       // Heart/golden trail dissolves into galaxy center + lead arm phase —
       // do NOT stamp trail points as a visible polyline (that caused streaks / rings).
-      // Bias center toward screen middle so the spiral reads as a centered galaxy
       const keepHeart = opts && opts.keepHeart;
+      const centerOnLead = opts && opts.centerOnLead;
       const g = heartGeom || computeHeartGeom();
       const lx = leadStar ? leadStar.x : g.cx;
       const ly = leadStar ? leadStar.y : g.cy;
-      galaxyCx = lerp(g.cx, W * 0.5, 0.35);
-      galaxyCy = lerp(g.cy, H * 0.4, 0.4);
-      // Nudge slightly toward where the heart/lead finished (top cleft)
-      galaxyCx = lerp(galaxyCx, lx, 0.25);
-      galaxyCy = lerp(galaxyCy, ly, 0.2);
+      if (centerOnLead && leadStar) {
+        // Exact lead position = galaxy center; surrounding stars orbit the parked lead.
+        galaxyCx = lx;
+        galaxyCy = ly;
+      } else {
+        // Legacy blend toward screen middle
+        galaxyCx = lerp(g.cx, W * 0.5, 0.35);
+        galaxyCy = lerp(g.cy, H * 0.4, 0.4);
+        galaxyCx = lerp(galaxyCx, lx, 0.25);
+        galaxyCy = lerp(galaxyCy, ly, 0.2);
+      }
+      galaxyHomeCx = galaxyCx;
+      galaxyHomeCy = galaxyCy;
       galaxySpin = 0;
       if (leadStar) trail = [{ x: leadStar.x, y: leadStar.y, a: 1 }];
       else trail = [];
@@ -2182,10 +2229,8 @@
       const Rmax = Math.min(W, H) * 0.5;
       const seeds = [];
       const total = Math.min(MAX_SKY - 2, 678);
-      const leadA0 =
-        leadStar != null
-          ? Math.atan2(leadStar.y - galaxyCy, leadStar.x - galaxyCx)
-          : between(0.4, 2.2);
+      // Lead sits at center — seed arm phase from a stable angle, not atan2(0,0).
+      const leadA0 = between(0.4, 2.2);
       for (let i = 0; i < total; i++) {
         const arm = i % BRANCHES;
         // Core-weighted density; floor radius avoids a bright nucleus ring
@@ -2244,12 +2289,16 @@
       skyStars = seeds;
       if (leadStar) {
         leadStar.arm = 0;
-        leadStar.r = Math.max(36, Math.hypot(leadStar.x - galaxyCx, leadStar.y - galaxyCy));
-        leadStar.a = Math.atan2(leadStar.y - galaxyCy, leadStar.x - galaxyCx);
-        if (!Number.isFinite(leadStar.a)) leadStar.a = leadA0 || between(0.2, 5);
+        // Parked at galaxy center — brightest nucleus, not an orbiting arm tip.
+        leadStar.r = 0;
+        leadStar.a = 0;
+        leadStar.x = galaxyCx;
+        leadStar.y = galaxyCy;
         leadStar.join = 0;
         leadStar.size = Math.max(leadStar.size, 2.2);
         leadStar.hue = 44;
+        leadStar.brightness = Math.max(96, leadStar.brightness || 96);
+        leadStar.alpha = 1;
       }
     }
 
@@ -2352,8 +2401,6 @@
         leadStar.independent = true;
         leadStar.diamond = true;
         leadStar.brightness = 96;
-        // Keep existing journey; only snap the tip to the live candle
-        ensurePathEndsAtCandle();
       }
       settleUsedFallback = !haveLive;
       settleAssigned = true;
@@ -2387,12 +2434,12 @@
       }
     }
 
-    /** Keep full galaxy turning (bright) while the lead finishes its approach. */
+    /** Keep full galaxy turning around the stationary lead (no tip drift yet). */
     function holdGalaxySpin(dt) {
-      const tip = readCandleTipScreen();
-      if (tip) {
-        galaxyCx = lerp(galaxyCx, tip.x, Math.min(1, dt * 0.18));
-        galaxyCy = lerp(galaxyCy, tip.y, Math.min(1, dt * 0.18));
+      // Center stays locked on the parked lead; companions orbit it.
+      if (leadStar) {
+        galaxyCx = leadStar.x;
+        galaxyCy = leadStar.y;
       }
       galaxySpin += dt * 0.55;
       for (const s of skyStars) {
@@ -2410,22 +2457,29 @@
       }
     }
 
-    /** Spiral companions inward while fading — stay above drawSparklePoint threshold until late. */
+    /**
+     * Contract companions inward while gently translating the whole galaxy
+     * (center + parked lead) toward the candle tip over SPIRAL_IN_MS.
+     */
     function stepSpiralCompanions(dt, uAll) {
       const tip = readCandleTipScreen();
+      const eAll = easeInOut(uAll);
       if (tip) {
-        galaxyCx = lerp(galaxyCx, tip.x, Math.min(1, dt * 0.7));
-        galaxyCy = lerp(galaxyCy, tip.y, Math.min(1, dt * 0.7));
+        galaxyCx = lerp(galaxyHomeCx, tip.x, eAll);
+        galaxyCy = lerp(galaxyHomeCy, tip.y, eAll);
+      } else {
+        galaxyCx = galaxyHomeCx;
+        galaxyCy = galaxyHomeCy;
       }
       // Keep rotating through the whole collapse (not only early peel-off)
-      galaxySpin += dt * lerp(0.55, 0.22, easeInOut(uAll));
+      galaxySpin += dt * lerp(0.55, 0.22, eAll);
 
       for (const s of skyStars) {
         const local = Math.min(1, Math.max(0, (uAll - (s.delay || 0)) / Math.max(0.18, 1 - (s.delay || 0))));
         const e = easeInCubic(local);
         s.a += dt * (s.angRate != null ? s.angRate : 0.25);
         const r0 = s.r0 != null ? s.r0 : Math.max(10, s.r || 40);
-        // Shrink toward candle; keep a small surrounding ring for ignition overlap
+        // Shrink toward galaxy center/candle; keep a small ring for ignition overlap
         const rMin = 20 + (s.arm || 0) * 7 + (s.delay || 0) * 36;
         s.r = lerp(r0, rMin, e);
         const ang = s.a + galaxySpin * (1 + (s.arm || 0) * 0.035);
@@ -2450,17 +2504,9 @@
       }
     }
 
-    function leadReadyForCollapse(tipDist) {
-      const frac = leadArcFraction();
-      // MUST be on the final approach segment. tipDist alone is wrong — the journey
-      // spline can pass near the candle earlier while hundreds of px of path remain.
-      return frac >= 0.86 || (frac >= 0.82 && tipDist < 90);
-    }
-
     function updateSettle(now) {
       settleFrames += 1;
       ensureCakeHidden();
-      ensurePathEndsAtCandle();
       const wallBase = settleAssigned ? settleStart : phaseStart;
       const wall = Math.max(0, (now - wallBase) / 1000);
       const prev = motionElapsed;
@@ -2469,6 +2515,11 @@
         const step = behind > 2.5 ? 0.45 : 0.18;
         motionElapsed = Math.min(wall, motionElapsed + step);
       }
+      // Real frame dt for hold/collapse so SPIRAL_IN_MS stays visible under catch-up.
+      const frameDt =
+        lastGalaxyNow > 0
+          ? Math.min(0.05, Math.max(0.008, (now - lastGalaxyNow) / 1000))
+          : 0.016;
       const dt = Math.max(0.016, motionElapsed - prev);
 
       // Cake still loading: keep the live galaxy turning — no freeze / hard cut
@@ -2488,7 +2539,8 @@
           settleAssigned = true;
           settleStart = now;
           motionElapsed = 0;
-          if (leadStar) ensurePathEndsAtCandle();
+          galaxyHoldElapsed = 0;
+          lastGalaxyNow = now;
         }
         return;
       }
@@ -2501,26 +2553,25 @@
       if (leadStar) {
         leadStar.alpha = 1;
         leadStar.brightness = Math.max(leadStar.brightness || 96, 94);
-        updateLeadAlongPath(dt);
+        updateLeadAlongPath(frameDt);
       }
 
-      // Hold bright rotating galaxy until the lead is on final approach
+      // Rotate around the parked lead, then time-driven contraction toward the tip.
       if (!spiralCollapseStarted) {
-        holdGalaxySpin(dt);
+        holdGalaxySpin(frameDt);
+        parkLeadAtGalaxyCenter(frameDt);
+        galaxyHoldElapsed += frameDt;
         trimTrailForSettle(0.05);
         veilAlpha = Math.max(0.78, 0.9);
         veil.style.opacity = String(veilAlpha);
         root.style.background = "rgba(7,11,24,0.82)";
-        if (cakeReady && leadReadyForCollapse(tipDist)) {
+        const holdReady = galaxyHoldElapsed * 1000 >= GALAXY_HOLD_MS;
+        const holdSafety = motionElapsed > 6 || settleFrames > 120;
+        if (cakeReady && (holdReady || holdSafety)) {
           spiralCollapseStarted = true;
           spiralCollapseElapsed = 0;
-          spiralCollapseStartFrac = leadArcFraction();
-          captureSpiralMomentum();
-        } else if (cakeReady && motionElapsed > 22 && leadArcFraction() > 0.7) {
-          // Safety: collapse only if lead is at least late on the path
-          spiralCollapseStarted = true;
-          spiralCollapseElapsed = 0;
-          spiralCollapseStartFrac = leadArcFraction();
+          galaxyHomeCx = galaxyCx;
+          galaxyHomeCy = galaxyCy;
           captureSpiralMomentum();
         }
         if (settleUsedFallback && cakeReady) {
@@ -2532,18 +2583,10 @@
         return;
       }
 
-      spiralCollapseElapsed += dt;
+      spiralCollapseElapsed += frameDt;
       const elapsed = spiralCollapseElapsed * 1000;
-      // Drive collapse mainly by lead progress so it finishes with arrival (no lone-star wait).
-      // If lead is already on the tip when collapse starts (common on mobile), use time ~1.5–2s.
-      const fracNow = leadArcFraction();
-      const leadSpan = Math.max(0.08, 1 - spiralCollapseStartFrac);
-      const leadU = Math.min(1, Math.max(0, (fracNow - spiralCollapseStartFrac) / leadSpan));
-      const timeU = Math.min(1, elapsed / SPIRAL_IN_MS);
-      const uAll =
-        spiralCollapseStartFrac >= 0.94
-          ? timeU
-          : Math.min(1, Math.max(leadU, timeU * 0.3));
+      // Pure elapsed-time contraction (no leadArcFraction).
+      const uAll = Math.min(1, elapsed / SPIRAL_IN_MS);
       if (settleUsedFallback && uAll < 0.35 && cakeReady) {
         warmLiveTargetsAsync();
         if (liveTargets && liveTargets.length >= 80) {
@@ -2551,7 +2594,8 @@
         }
       }
 
-      stepSpiralCompanions(dt, uAll);
+      stepSpiralCompanions(frameDt, uAll);
+      parkLeadAtGalaxyCenter(frameDt);
       trimTrailForSettle(uAll);
 
       // Night cover softens slightly but cake stays particle-blacked until ignite
@@ -2559,16 +2603,18 @@
       veil.style.opacity = String(veilAlpha);
       root.style.background = "rgba(7,11,24,0.82)";
 
-      const leadAtCandle = !!(tip && leadStar && tipDist < 10 && leadArcFraction() > 0.88);
-      // Begin ignition mid/late collapse so last sparkles still move (~300–500ms overlap)
-      const spiralReady = uAll >= Math.max(0.55, 1 - IGNITE_OVERLAP_MS / SPIRAL_IN_MS);
+      const tipDistNow =
+        tip && leadStar ? Math.hypot(leadStar.x - tip.x, leadStar.y - tip.y) : tipDist;
+      const leadAtCandle = !!(tip && leadStar && tipDistNow < 14);
+      // Ignite when contraction reaches final stage and lead aligns with the candle.
+      const spiralReady = uAll >= Math.max(0.72, 1 - IGNITE_OVERLAP_MS / SPIRAL_IN_MS);
       if (cakeReady && leadAtCandle && spiralReady && settleFrames >= 8) {
         beginIgnite();
-      } else if (cakeReady && tip && leadStar && leadArcFraction() >= 0.995 && tipDist < 22 && spiralReady && settleFrames >= 20) {
+      } else if (cakeReady && tip && leadStar && uAll >= 0.98 && tipDistNow < 28 && settleFrames >= 20) {
         beginIgnite();
       } else if (cakeReady && tip && leadStar && leadAtCandle && elapsed > SPIRAL_IN_MS + 200) {
         beginIgnite();
-      } else if (cakeReady && tip && leadStar && tipDist < 48 && elapsed > SPIRAL_IN_MS + 2500) {
+      } else if (cakeReady && tip && leadStar && tipDistNow < 48 && elapsed > SPIRAL_IN_MS + 2500) {
         beginIgnite();
       } else if (cakeReady && motionElapsed > SETTLE_MS / 1000 + 18 && settleFrames >= 60) {
         finishHandoff("settle-timeout");
@@ -2892,6 +2938,7 @@
           spiralCollapseStarted = false;
           spiralCollapseElapsed = 0;
           spiralCollapseStartFrac = 0;
+          galaxyHoldElapsed = 0;
         }
         if (next === "ignite") igniteProgress = 0;
       }
