@@ -1838,9 +1838,9 @@
 
       // Dense logarithmic spiral (Three.js webgpu_tsl_galaxy look, gold)
       const BRANCHES = 4;
-      const Rmax = Math.min(W, H) * 0.48;
+      const Rmax = Math.min(W, H) * 0.5;
       const seeds = [];
-      const total = Math.min(MAX_SKY - 2, 670);
+      const total = Math.min(MAX_SKY - 2, 678);
       const leadA0 =
         leadStar != null
           ? Math.atan2(leadStar.y - galaxyCy, leadStar.x - galaxyCx)
@@ -1848,32 +1848,55 @@
       for (let i = 0; i < total; i++) {
         const arm = i % BRANCHES;
         // Core-weighted density; floor radius avoids a bright nucleus ring
-        const u = Math.pow(Math.random(), 0.5);
-        const r = lerp(Rmax * 0.08, Rmax, u);
-        const twist = 3.05;
+        const u = Math.pow(Math.random(), 0.48);
+        const r = lerp(Rmax * 0.07, Rmax, u);
+        const twist = 3.15;
+        // Thicker arms: angular scatter grows slightly with radius
+        const armWidth = 0.055 + u * 0.14;
         const a =
           leadA0 +
           (arm / BRANCHES) * Math.PI * 2 +
-          Math.log(1 + (r / Rmax) * 7.2) * twist +
-          between(-0.08, 0.08);
-        const jitter = between(-0.035, 0.035);
-        const br = r * (0.88 + between(0, 0.08));
-        const ba = a + jitter;
+          Math.log(1 + (r / Rmax) * 7.5) * twist +
+          between(-armWidth, armWidth);
+        const br = r * (0.9 + between(-0.04, 0.1));
         const s = makeCakeStyleStar(
-          galaxyCx + Math.cos(ba) * br,
-          galaxyCy + Math.sin(ba) * br * 0.55
+          galaxyCx + Math.cos(a) * br,
+          galaxyCy + Math.sin(a) * br * 0.54
         );
         s.arm = arm;
-        s.r = r;
+        s.r = r * (1 + between(-0.03, 0.05));
         s.a = a;
-        s.join = arm === 0 ? u * 0.18 : 0.05 + u * 0.65 + arm * 0.015;
+        s.join = arm === 0 ? u * 0.14 : 0.04 + u * 0.62 + arm * 0.012;
         s.fromX = s.x;
         s.fromY = s.y;
-        s.alpha = arm === 0 ? 0.42 : 0.14;
-        s.size = between(1.05, 2.25);
+        s.alpha = arm === 0 ? 0.5 : 0.18;
+        s.size = between(1.1, 2.35);
+        s.hue = between(39, 47);
+        s.brightness = between(72, 90);
+        s.diamond = Math.random() < 0.2;
+        seeds.push(s);
+      }
+      // Soft haze field between arms (fills density without a hard ring)
+      const hazeN = Math.min(80, MAX_SKY - seeds.length);
+      for (let i = 0; i < hazeN; i++) {
+        const u = Math.pow(Math.random(), 0.7);
+        const r = lerp(Rmax * 0.1, Rmax * 0.85, u);
+        const a = Math.random() * Math.PI * 2;
+        const s = makeCakeStyleStar(
+          galaxyCx + Math.cos(a) * r * between(0.7, 1),
+          galaxyCy + Math.sin(a) * r * 0.54 * between(0.7, 1)
+        );
+        s.arm = (i % BRANCHES);
+        s.r = r;
+        s.a = a;
+        s.join = 0.2 + u * 0.55;
+        s.fromX = s.x;
+        s.fromY = s.y;
+        s.alpha = 0.08;
+        s.size = between(0.7, 1.4);
         s.hue = between(40, 46);
-        s.brightness = between(74, 92);
-        s.diamond = Math.random() < 0.16;
+        s.brightness = between(60, 78);
+        s.diamond = false;
         seeds.push(s);
       }
 
