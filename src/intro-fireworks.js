@@ -2515,6 +2515,11 @@
         const step = behind > 2.5 ? 0.45 : 0.18;
         motionElapsed = Math.min(wall, motionElapsed + step);
       }
+      // Real frame dt for hold/collapse so SPIRAL_IN_MS stays visible under catch-up.
+      const frameDt =
+        lastGalaxyNow > 0
+          ? Math.min(0.05, Math.max(0.008, (now - lastGalaxyNow) / 1000))
+          : 0.016;
       const dt = Math.max(0.016, motionElapsed - prev);
 
       // Cake still loading: keep the live galaxy turning — no freeze / hard cut
@@ -2535,6 +2540,7 @@
           settleStart = now;
           motionElapsed = 0;
           galaxyHoldElapsed = 0;
+          lastGalaxyNow = now;
         }
         return;
       }
@@ -2547,14 +2553,14 @@
       if (leadStar) {
         leadStar.alpha = 1;
         leadStar.brightness = Math.max(leadStar.brightness || 96, 94);
-        updateLeadAlongPath(dt);
+        updateLeadAlongPath(frameDt);
       }
 
       // Rotate around the parked lead, then time-driven contraction toward the tip.
       if (!spiralCollapseStarted) {
-        holdGalaxySpin(dt);
-        parkLeadAtGalaxyCenter(dt);
-        galaxyHoldElapsed += dt;
+        holdGalaxySpin(frameDt);
+        parkLeadAtGalaxyCenter(frameDt);
+        galaxyHoldElapsed += frameDt;
         trimTrailForSettle(0.05);
         veilAlpha = Math.max(0.78, 0.9);
         veil.style.opacity = String(veilAlpha);
@@ -2577,7 +2583,7 @@
         return;
       }
 
-      spiralCollapseElapsed += dt;
+      spiralCollapseElapsed += frameDt;
       const elapsed = spiralCollapseElapsed * 1000;
       // Pure elapsed-time contraction (no leadArcFraction).
       const uAll = Math.min(1, elapsed / SPIRAL_IN_MS);
@@ -2588,8 +2594,8 @@
         }
       }
 
-      stepSpiralCompanions(dt, uAll);
-      parkLeadAtGalaxyCenter(dt);
+      stepSpiralCompanions(frameDt, uAll);
+      parkLeadAtGalaxyCenter(frameDt);
       trimTrailForSettle(uAll);
 
       // Night cover softens slightly but cake stays particle-blacked until ignite
