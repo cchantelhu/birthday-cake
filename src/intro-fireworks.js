@@ -823,6 +823,14 @@
           this.b = bb;
           return this;
         },
+        toArray(array, offset) {
+          const o = offset || 0;
+          const arr = array || [];
+          arr[o] = this.r;
+          arr[o + 1] = this.g;
+          arr[o + 2] = this.b;
+          return arr;
+        },
       };
     }
 
@@ -959,6 +967,7 @@
       const count = cloud.count | 0;
       const arr = cloud.instanceMatrix.array;
       const ys = new Float32Array(count);
+      const matrices = new Float32Array(arr); // full backup for scale restore
       let minY = Infinity;
       let maxY = -Infinity;
       for (let i = 0; i < count; i++) {
@@ -972,18 +981,38 @@
       if (cloud.instanceColor && cloud.instanceColor.array) {
         colors = new Float32Array(cloud.instanceColor.array);
       }
-      return { cloud, colors, ys, minY, maxY, count };
+      return { cloud, colors, matrices, ys, minY, maxY, count };
+    }
+
+    function setInstanceScale(arr, index, sx, sy, sz) {
+      const o = index * 16;
+      // Assume axis-aligned basis in backup; write diagonal scale into columns
+      arr[o] = sx;
+      arr[o + 1] = 0;
+      arr[o + 2] = 0;
+      arr[o + 4] = 0;
+      arr[o + 5] = sy;
+      arr[o + 6] = 0;
+      arr[o + 8] = 0;
+      arr[o + 9] = 0;
+      arr[o + 10] = sz;
+      // translation untouched
     }
 
     function blackoutCakeParticles(state) {
       if (!state || !state.cloud) return;
       const cloud = state.cloud;
       const count = state.count;
-      if (cloud.instanceColor && typeof cloud.setColorAt === "function") {
-        const c = makeColor(0, 0, 0);
-        for (let i = 0; i < count; i++) cloud.setColorAt(i, c);
-        cloud.instanceColor.needsUpdate = true;
-      } else if (cloud.instanceColor && cloud.instanceColor.array) {
+      const arr = cloud.instanceMatrix.array;
+      // Scale every particle to 0 — glitter shader still emits if geometry is visible
+      for (let i = 0; i < count; i++) {
+        const o = i * 16;
+        arr[o] = arr[o + 1] = arr[o + 2] = 0;
+        arr[o + 4] = arr[o + 5] = arr[o + 6] = 0;
+        arr[o + 8] = arr[o + 9] = arr[o + 10] = 0;
+      }
+      cloud.instanceMatrix.needsUpdate = true;
+      if (cloud.instanceColor && cloud.instanceColor.array) {
         cloud.instanceColor.array.fill(0);
         cloud.instanceColor.needsUpdate = true;
       }
@@ -991,86 +1020,103 @@
         const mat = cloud.material;
         rememberMatRest(mat);
         mat.emissiveIntensity = 0.02;
-        mat.opacity = 0.04;
+        mat.opacity = 0.02;
         if (mat.userData.shader && mat.userData.shader.uniforms && mat.userData.shader.uniforms.uSparkle) {
-          mat.userData.shader.uniforms.uSparkle.value = 0.05;
+          mat.userData.shader.uniforms.uSparkle.value = 0.02;
         }
       }
     }
 
     function illuminateParticlesByHeight(spread) {
       if (!particleLitState || !particleLitState.cloud) return;
-      const { cloud, colors, ys, minY, maxY, count } = particleLitState;
+      const { cloud, colors, matrices, ys, minY, maxY, count } = particleLitState;
       const span = Math.max(0.001, maxY - minY);
-      // spread 0 → cutoff above cake (nothing lit); 1 → below cake (all lit)
+      // spread 0 → nothing; 1 → all lit. Cutoff descends from top.
       const cutoff = maxY - span * spread;
-      const soft = span * 0.06;
+      const soft = span * 0.08;
       const tmp = makeColor(0, 0, 0);
       const canSet = typeof cloud.setColorAt === "function";
+      const dest = cloud.instanceMatrix.array;
       for (let i = 0; i < count; i++) {
         const y = ys[i];
         let k = (y - (cutoff - soft)) / (soft * 2);
         if (k < 0) k = 0;
         else if (k > 1) k = 1;
         k = k * k * (3 - 2 * k);
+        const o = i * 16;
+        if (k < 0.02) {
+          dest[o] = dest[o + 1] = dest[o + 2] = 0;
+          dest[o + 4] = dest[o + 5] = dest[o + 6] = 0;
+          dest[o + 8] = dest[o + 9] = dest[o + 10] = 0;
+          dest[o + 12] = matrices[o + 12];
+          dest[o + 13] = matrices[o + 13];
+          dest[o + 14] = matrices[o + 14];
+          dest[o + 15] = matrices[o + 15];
+        } else {
+          // Restore original basis * soft scale-in
+          for (let c = 0; c < 16; c++) dest[o + c] = matrices[o + c];
+          if (k < 0.999) {
+            const s = 0.15 + 0.85 * k;
+            dest[o] *= s;
+            dest[o + 1] *= s;
+            dest[o + 2] *= s;
+            dest[o + 4] *= s;
+            dest[o + 5] *= s;
+            dest[o + 6] *= s;
+            dest[o + 8] *= s;
+            dest[o + 9] *= s;
+            dest[o + 10] *= s;
+          }
+        }
         if (colors && cloud.instanceColor) {
-          const o = i * 3;
+          const co = i * 3;
           if (canSet) {
-            tmp.setRGB(colors[o] * k, colors[o + 1] * k, colors[o + 2] * k);
+            tmp.setRGB(colors[co] * k, colors[co + 1] * k, colors[co + 2] * k);
             cloud.setColorAt(i, tmp);
           } else {
-            const arr = cloud.instanceColor.array;
-            arr[o] = colors[o] * k;
-            arr[o + 1] = colors[o + 1] * k;
-            arr[o + 2] = colors[o + 2] * k;
+            const carr = cloud.instanceColor.array;
+            carr[co] = colors[co] * k;
+            carr[co + 1] = colors[co + 1] * k;
+            carr[co + 2] = colors[co + 2] * k;
           }
         }
       }
+      cloud.instanceMatrix.needsUpdate = true;
       if (cloud.instanceColor) cloud.instanceColor.needsUpdate = true;
       if (cloud.material) {
         const mat = cloud.material;
         const rest = mat.userData.__introRest || { emissiveIntensity: 1.55, opacity: 0.96 };
-        const wave = easeInOut(spread);
-        mat.emissiveIntensity = lerp(0.04, rest.emissiveIntensity, Math.max(0.15, wave));
-        mat.opacity = lerp(0.08, rest.opacity, Math.max(0.2, wave));
+        // Material fully on once any band is lighting — visibility is per-particle via scale
+        const on = spread > 0.001 ? 1 : 0;
+        mat.emissiveIntensity = lerp(0.02, rest.emissiveIntensity, on);
+        mat.opacity = lerp(0.02, rest.opacity, on);
         if (mat.userData.shader && mat.userData.shader.uniforms && mat.userData.shader.uniforms.uSparkle) {
-          mat.userData.shader.uniforms.uSparkle.value = lerp(0.08, 2.85, wave);
+          mat.userData.shader.uniforms.uSparkle.value = lerp(0.02, 2.85, Math.min(1, spread * 1.2));
         }
       }
     }
 
     function hidePartyDecorations(scene) {
       if (!scene) return;
-      // Re-hide safely on repeated calls
       for (const obj of decorHidden) {
         if (obj) obj.visible = false;
       }
       const parts = findCandleParts(scene);
       scene.traverse((obj) => {
         if (!obj || obj === scene) return;
+        if (obj.isCamera || obj.isLight) return;
         if (parts) {
           if (obj === parts.cloud || obj === parts.flame || obj === parts.sparkler) return;
           if (obj === parts.candleBody || obj === parts.candleLight || obj === parts.candleGroup) return;
           if (parts.candleGroup && (obj === parts.candleGroup || isDescendantOf(obj, parts.candleGroup))) return;
         }
-        // Hide balloons, ribbons, confetti, frames, rings, backdrop stars — not cake cloud/candle
-        let hide = false;
-        if (obj.isInstancedMesh && obj.count > 100 && obj.count < 1200) hide = true;
-        if (obj.isPoints) hide = true;
-        if (obj.isMesh && !obj.isInstancedMesh && obj.geometry) {
-          const t = obj.geometry.type;
-          if (
-            t === "BoxGeometry" ||
-            t === "PlaneGeometry" ||
-            t === "ExtrudeGeometry" ||
-            t === "RingGeometry" ||
-            t === "TorusGeometry" ||
-            t === "BufferGeometry"
-          ) {
-            hide = true;
-          }
-        }
-        if (hide && obj.visible !== false) {
+        // Hide EVERY visible mesh/points/instanced mesh that isn't cake cloud or candle
+        // (plate rings, balloons, ribbons, confetti, frames, backdrop stars)
+        const isDrawable =
+          obj.isMesh || obj.isPoints || obj.isInstancedMesh || obj.isLine || obj.isLineSegments;
+        if (!isDrawable) return;
+        if (parts && obj === parts.cloud) return;
+        if (obj.visible !== false) {
           if (!decorHidden.includes(obj)) decorHidden.push(obj);
           obj.visible = false;
           obj.userData.__introWasVisible = true;
@@ -1753,22 +1799,11 @@
     function seedGalaxyFromTrail() {
       // Trail only seeds the galaxy center + lead arm phase — do NOT stamp trail points
       // as a visible polyline (that caused horizontal streaks / rings).
-      galaxyCx = leadStar ? leadStar.x : W * 0.5;
-      galaxyCy = leadStar ? leadStar.y : H * 0.42;
-      if (trail.length > 8) {
-        let sx = 0;
-        let sy = 0;
-        let n = 0;
-        for (let i = Math.floor(trail.length * 0.35); i < trail.length; i++) {
-          sx += trail[i].x;
-          sy += trail[i].y;
-          n += 1;
-        }
-        if (n > 0) {
-          galaxyCx = sx / n;
-          galaxyCy = sy / n;
-        }
-      }
+      // Bias center toward screen middle so the spiral reads as a centered galaxy
+      const lx = leadStar ? leadStar.x : W * 0.5;
+      const ly = leadStar ? leadStar.y : H * 0.42;
+      galaxyCx = lerp(lx, W * 0.5, 0.62);
+      galaxyCy = lerp(ly, H * 0.4, 0.45);
       galaxySpin = 0;
       if (leadStar) trail = [{ x: leadStar.x, y: leadStar.y, a: 1 }];
       else trail = [];
@@ -1780,43 +1815,42 @@
 
       // Dense logarithmic spiral (Three.js webgpu_tsl_galaxy look, gold)
       const BRANCHES = 4;
-      const Rmax = Math.min(W, H) * 0.42;
+      const Rmax = Math.min(W, H) * 0.48;
       const seeds = [];
-      const total = Math.min(MAX_SKY - 4, 620);
+      const total = Math.min(MAX_SKY - 2, 670);
       const leadA0 =
         leadStar != null
           ? Math.atan2(leadStar.y - galaxyCy, leadStar.x - galaxyCx)
-          : 0;
+          : between(0.4, 2.2);
       for (let i = 0; i < total; i++) {
         const arm = i % BRANCHES;
-        // Bias density toward core (pow < 1 → more near center, but avoid r≈0 ring)
-        const u = Math.pow(Math.random(), 0.62);
-        const r = lerp(Rmax * 0.06, Rmax, u);
-        const twist = 2.85;
+        // Core-weighted density; floor radius avoids a bright nucleus ring
+        const u = Math.pow(Math.random(), 0.5);
+        const r = lerp(Rmax * 0.08, Rmax, u);
+        const twist = 3.05;
         const a =
           leadA0 +
           (arm / BRANCHES) * Math.PI * 2 +
-          Math.log(1 + (r / Rmax) * 6.5) * twist +
-          between(-0.1, 0.1);
-        // Birth already ON the spiral (short radial jitter) so growth densifies arms, not a line
-        const jitter = between(-0.045, 0.045);
-        const br = r * (0.82 + between(0, 0.12));
+          Math.log(1 + (r / Rmax) * 7.2) * twist +
+          between(-0.08, 0.08);
+        const jitter = between(-0.035, 0.035);
+        const br = r * (0.88 + between(0, 0.08));
         const ba = a + jitter;
         const s = makeCakeStyleStar(
           galaxyCx + Math.cos(ba) * br,
-          galaxyCy + Math.sin(ba) * br * 0.56
+          galaxyCy + Math.sin(ba) * br * 0.55
         );
         s.arm = arm;
         s.r = r;
         s.a = a;
-        s.join = arm === 0 ? u * 0.22 : 0.08 + u * 0.7 + arm * 0.02;
+        s.join = arm === 0 ? u * 0.18 : 0.05 + u * 0.65 + arm * 0.015;
         s.fromX = s.x;
         s.fromY = s.y;
-        s.alpha = arm === 0 ? 0.35 : 0.1;
-        s.size = between(0.95, 2.05);
-        s.hue = between(38, 48);
-        s.brightness = between(70, 94);
-        s.diamond = Math.random() < 0.12;
+        s.alpha = arm === 0 ? 0.42 : 0.14;
+        s.size = between(1.05, 2.25);
+        s.hue = between(40, 46);
+        s.brightness = between(74, 92);
+        s.diamond = Math.random() < 0.16;
         seeds.push(s);
       }
 
