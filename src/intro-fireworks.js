@@ -2,24 +2,27 @@
  * Birthday intro gate — Sparkle-style fireworks + one continuous lead star.
  * Audio: CC0 sample launch whistle → boom (synth fallback). See assets/sfx/CREDITS.txt.
  * Sequence (intro-only; cake stays v3):
- *   1) short fireworks; last burst sparks fade; ONE bright spark curves with thin trail
- *   2) pact lines as REGULAR text, one line at a time; lead star moves beside each
- *   3) last line fades; same star keeps turning — trail becomes first spiral arm;
- *      surrounding stars join gradually (galaxy grew from the firework)
+ *   1) short fireworks; last burst sparks fade; ONE bright diamond lead spark
+ *   2) pact lines (shiny italic serif); lead traces a heart around the text with
+ *      a golden sparkle trail for the full four-sentence hold
+ *   3) heart trail dissolves into spiral galaxy → settle → candle (unchanged)
  *   4) real cake prepped during intro; settle destinations = ACTUAL InstancedMesh
  *      particle seats from that v3 instance (outer arm → widest tier first;
  *      remaining sweep up; pick up gold + diamond glints; lead settles TOP last)
  *   5) star touches candle tip → diamond flash → staggered cake illuminate;
  *      greeting + controls fade in after illumination — no frozen hold/timer handoff.
- * Cake scene stays on birthday-cake-v3 baseline (?v=116 scripts).
+ * Cake scene stays on birthday-cake-v3 baseline (?v=116 scripts; focus centering may bump cache).
  */
 (function () {
   function boot() {
     const FADE_MS = 1400;
     const TOTAL_MS = 5600; // short fireworks show
     const LINE_FADE_MS = 520;
-    const LINE_HOLD_MS = 1600;
+    const LINE_HOLD_MS = 4000;
+    const LINE_HOLD_FINAL_MS = 5000;
     const LINE_MOVE_MS = 900;
+    const LINE_FS_REGULAR = 25;
+    const LINE_FS_FINAL = 29;
     const GALAXY_GROW_MS = 5200;
     const SETTLE_MS = 7200;
     const SPIRAL_IN_MS = 1800; // galaxy collapse toward candle (~1.5–2s)
@@ -27,10 +30,14 @@
     const CANDLE_HOLD_MS = 400;
     const ILLUMINATE_MS = 2000; // particle-height reveal after candle solo
     const IGNITE_MS = CANDLE_HOLD_MS + ILLUMINATE_MS;
-    const LEAD_SPEED = 78; // px/s — constant along the journey spline
+    const LEAD_SPEED = 78; // px/s — constant along the journey spline (post-heart)
     const LEAD_APPROACH_ARC = 0.12; // final arc fraction eases toward candle
+    // Heart completes ~1s into the final sentence hold (after its move-in).
+    const HEART_COMPLETE_MS =
+      (4 - 1) * (LINE_MOVE_MS + LINE_HOLD_MS + LINE_FADE_MS) + LINE_MOVE_MS + 1000;
     const MAX_SKY = 680;
     const MAX_TRAIL = 110;
+    const HEART_SAMPLES = 168; // framerate-independent heart outline glitter
     const HANDOFF_WATCHDOG_MS = 120000;
     // Match birthday-cake-v3 particle cake + camera (R3F Canvas).
     const CAKE_LA = 10.2;
@@ -50,16 +57,17 @@
 
     // Pact lines — regular DOM text beside the lead star (closing bigger).
     const LINES = [
-      { text: "I made a little pact with the universe.", scale: 1 },
-      { text: "It lent me every star in the sky", scale: 1 },
-      { text: "so I could wish you a happy birthday.", scale: 1 },
-      { text: "May they all shine for you tonight.", scale: 1.38 },
+      { text: "I made a little pact with the universe." },
+      { text: "It lent me every star in the sky" },
+      { text: "so I could wish you a happy birthday." },
+      { text: "May they all shine for you tonight." },
     ];
 
     // Cake scripts pinned to birthday-cake-v3 / post-PR#48 cache tags.
+    // index bundle bumped for wish-frame viewport centering only (particle design unchanged).
     const CAKE_SCRIPTS = [
       "./src/wish-frames.js?v=116",
-      "./assets/index-CZPyPNxJ.js?v=116",
+      "./assets/index-CZPyPNxJ.js?v=117",
       "./src/wish-layer.js?v=116",
     ];
 
@@ -305,7 +313,20 @@
       "html.intro-cake-ready #root [class*='z-10']," +
       "html.intro-cake-ready .island-accent{" +
       "visibility:visible!important;pointer-events:auto!important;" +
-      "transition:opacity 1.15s ease!important;}";
+      "transition:opacity 1.15s ease!important;}" +
+      /* Warm ivory base always legible; one champagne sheen sweep per sentence (reactbits-style). */
+      "@keyframes intro-shiny-sweep{" +
+      "0%{background-position:100% center}" +
+      "100%{background-position:0% center}}" +
+      "#intro-pact-line{" +
+      "white-space:nowrap;max-width:none;" +
+      "color:#f3ebd6;" +
+      "background-image:linear-gradient(115deg,#f3ebd6 0%,#f3ebd6 40%,#fffaf0 49%,#ffffff 50%,#fffaf0 51%,#f3ebd6 60%,#f3ebd6 100%);" +
+      "background-size:200% 100%;background-repeat:no-repeat;background-position:100% center;" +
+      "-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;" +
+      "filter:drop-shadow(0 0 22px rgba(255,210,140,0.28)) drop-shadow(0 2px 14px rgba(0,0,0,0.5));}" +
+      "#intro-pact-line.intro-shiny-run{" +
+      "animation:intro-shiny-sweep 2.6s cubic-bezier(0.4,0,0.2,1) 1 forwards;}";
     document.head.appendChild(handoffStyle);
 
     const veil = document.createElement("div");
@@ -317,12 +338,22 @@
     header.style.cssText =
       "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;padding:1.5rem;z-index:5;";
     const lineEl = document.createElement("p");
+    lineEl.id = "intro-pact-line";
     lineEl.style.cssText =
-      "margin:0;max-width:min(92vw,34rem);text-align:center;font-family:'Playfair Display',Georgia,serif;font-style:italic;font-weight:500;" +
-      "color:rgba(255,245,220,0.94);text-shadow:0 0 28px rgba(255,210,140,0.35),0 2px 18px rgba(0,0,0,0.55);" +
-      "opacity:0;transform:translateY(8px);transition:opacity 0.55s ease,transform 0.55s ease;line-height:1.45;letter-spacing:0.01em;";
+      "margin:0;text-align:center;font-family:'Playfair Display',Georgia,serif;font-style:italic;font-weight:500;" +
+      "opacity:0;transform:translateY(8px);transition:opacity 0.55s ease,transform 0.55s ease;line-height:1.2;letter-spacing:0.01em;";
     header.appendChild(lineEl);
     root.appendChild(header);
+
+    function placePactTextInHeart() {
+      const g = heartGeom || computeHeartGeom();
+      // Parametric heart is widest near y_math≈6 (lobes). Sit a touch lower for cleft clearance.
+      const lobeY = g.cy - 4.2 * g.sy;
+      const dy = lobeY - H * 0.5;
+      header.style.paddingBottom = "0px";
+      header.style.paddingTop = "0px";
+      lineEl.style.marginTop = Math.round(dy) + "px";
+    }
 
     const skip = document.createElement("button");
     skip.type = "button";
@@ -351,10 +382,14 @@
     let skyStars = [];
     let leadStar = null;
     let trail = []; // thin trail behind the one lead star
+    let heartTrail = []; // persistent golden sparkles revealing the heart outline
     let phaseStart = 0;
+    let wordsPhaseStart = 0;
     let wordIndex = 0;
     let wordSub = "in"; // in | hold | out
     let lineShownAt = 0;
+    let heartGeom = null; // { cx, cy, sx, sy, innerW }
+    let pathMode = "journey"; // "heart" during words, then "journey" to candle
     let settleAssigned = false;
     let settleStart = 0;
     let spiralCollapseStarted = false;
@@ -400,6 +435,27 @@
     installFiberCaptureHook();
 
     // Lightweight phase probe for empty-cache debugging (no secrets).
+    Object.defineProperty(window, "__introHeart", {
+      configurable: true,
+      get() {
+        const line = document.getElementById("intro-pact-line");
+        return {
+          pathMode,
+          heartTrail: heartTrail.length,
+          heartSamples: HEART_SAMPLES,
+          prog: phase === "words" ? heartProgressAt(performance.now()) : null,
+          wordIndex,
+          wordSub,
+          fontSize: line ? line.style.fontSize : null,
+          lineText: line ? line.textContent : null,
+          lineOpacity: line ? line.style.opacity : null,
+          shiny: line ? line.classList.contains("intro-shiny-run") : false,
+          scrollWidth: line ? line.scrollWidth : null,
+          clientWidth: line ? line.clientWidth : null,
+          innerW: heartGeom ? heartGeom.innerW : null,
+        };
+      },
+    });
     Object.defineProperty(window, "__introPhase", {
       configurable: true,
       get() {
@@ -1417,8 +1473,63 @@
       };
     }
 
+    /** Classic parametric heart (math y-up → screen y-down). t ∈ [0, 2π], cleft at top. */
+    function heartPoint(t, cx, cy, sx, sy) {
+      const x = 16 * Math.pow(Math.sin(t), 3);
+      const yMath =
+        13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+      return { x: cx + x * sx, y: cy - yMath * sy };
+    }
+
+    function computeHeartGeom() {
+      const m = Math.min(W, H);
+      const narrow = W < 520;
+      const cx = W * 0.5;
+      // Slightly below vertical center so pact text can sit in the wider lobe band.
+      const cy = H * 0.52;
+      // Large enough that desktop ~25/29px italic fits inside with clearance;
+      // mobile auto-fits down. Cap so lobes stay on-screen.
+      let sx = m * (narrow ? 0.03 : 0.031);
+      let sy = m * (narrow ? 0.0245 : 0.025);
+      const maxHeartW = W * (narrow ? 0.98 : 0.94);
+      if (32 * sx > maxHeartW) {
+        const k = maxHeartW / (32 * sx);
+        sx *= k;
+        sy *= k;
+      }
+      const heartW = 32 * sx;
+      const innerW = Math.min(W * 0.92, heartW * (narrow ? 0.88 : 0.78));
+      heartGeom = { cx, cy, sx, sy, innerW, heartW };
+      return heartGeom;
+    }
+
+    /** One continuous elegant heart surrounding centered text (words phase). */
+    function rebuildHeartPath(fromX, fromY) {
+      pathMode = "heart";
+      const g = computeHeartGeom();
+      const N = 72;
+      const pts = [];
+      // Pure heart loop starting at the bottom tip so the parked lead (after
+      // completion) rests below the pact text instead of on the cleft.
+      for (let i = 0; i <= N; i++) {
+        const t = Math.PI + (i / N) * Math.PI * 2;
+        pts.push(heartPoint(t, g.cx, g.cy, g.sx, g.sy));
+      }
+      motionPath = pts;
+      const prevFrac = pathTotalArc > 1 ? leadArc / pathTotalArc : 0;
+      bakePathArcLength();
+      leadArc = prevFrac * pathTotalArc;
+      // Soft-place lead onto the path so the star doesn't leave a trail spur.
+      if (leadStar && pathTotalArc > 1) {
+        const p = samplePathByArc(leadArc);
+        leadStar.x = p.x;
+        leadStar.y = p.y;
+      }
+    }
+
     /** Wide flowing curves only — no loops / abrupt switchbacks. Built once per journey. */
     function rebuildMotionPath(fromX, fromY) {
+      pathMode = "journey";
       const m = Math.min(W, H);
       const narrow = W < 520;
       const cx = W * 0.5;
@@ -1467,12 +1578,41 @@
         const t = (u - (1 - LEAD_APPROACH_ARC)) / LEAD_APPROACH_ARC;
         return lerp(1, 0.22, easeOutCubic(t));
       }
-      if (phase === "words" && wordSub === "hold") return 0.72;
       return 1;
     }
 
-    function updateLeadAlongPath(dt) {
+    /** Sync to sentence state machine so the outline closes ~1s into the final hold. */
+    function heartProgressAt(now) {
+      let elapsed = 0;
+      for (let i = 0; i < wordIndex; i++) {
+        const hold = i === LINES.length - 1 ? LINE_HOLD_FINAL_MS : LINE_HOLD_MS;
+        elapsed += LINE_MOVE_MS + hold + LINE_FADE_MS;
+      }
+      const hold = lineHoldMs();
+      const local = Math.max(0, now - phaseStart);
+      if (wordSub === "in") elapsed += Math.min(LINE_MOVE_MS, local);
+      else if (wordSub === "hold") elapsed += LINE_MOVE_MS + Math.min(hold, local);
+      else elapsed += LINE_MOVE_MS + hold + Math.min(LINE_FADE_MS, local);
+      return Math.min(1, elapsed / HEART_COMPLETE_MS);
+    }
+
+    function updateLeadAlongPath(dt, now) {
       if (!leadStar) return;
+      if (pathMode === "heart") {
+        // Time-paced heart reveal so the outline closes ~1s into the final sentence.
+        const prog = heartProgressAt(now != null ? now : performance.now());
+        leadArc = prog * pathTotalArc;
+        const p = samplePathByArc(leadArc);
+        const tangent = samplePathByArc(Math.min(pathTotalArc, leadArc + 4));
+        leadStar.spin = Math.atan2(tangent.y - p.y, tangent.x - p.x);
+        leadStar.x = p.x;
+        leadStar.y = p.y;
+        for (let i = 0; i < trail.length; i++) trail[i].a *= 1 - dt * 0.22;
+        pushTrail(p.x, p.y, false);
+        pushHeartTrail(p.x, p.y, prog);
+        maybeSyncShineWithStar(p.x, p.y);
+        return p;
+      }
       ensurePathEndsAtCandle();
       const pos = samplePathByArc(leadArc);
       const spd = LEAD_SPEED * leadSpeedScale(pos.u);
@@ -1502,7 +1642,15 @@
       canvas.width = Math.round(W * dpr);
       canvas.height = Math.round(H * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (leadStar || motionPath.length) rebuildMotionPath();
+      if (leadStar || motionPath.length) {
+        if (pathMode === "heart" || phase === "words") {
+          rebuildHeartPath(leadStar ? leadStar.x : null, leadStar ? leadStar.y : null);
+        } else {
+          rebuildMotionPath();
+        }
+      }
+      if (phase === "words" && wordSub !== "out") fitAndShowLine(wordIndex, false);
+      else if (heartGeom) placePactTextInHeart();
     }
 
 
@@ -1800,13 +1948,15 @@
         leadStar = pinSkyStar(best);
       }
       leadStar.isLead = true;
-      leadStar.size = Math.max(2.1, leadStar.size * 1.35);
-      leadStar.brightness = Math.max(94, leadStar.brightness + 22);
+      // ~+40% brighter / clearer than prior delicate lead (still cake-sparkle scale)
+      leadStar.size = Math.max(2.6, leadStar.size * 1.9);
+      leadStar.brightness = Math.max(98, leadStar.brightness + 36);
       leadStar.alpha = 1;
       leadStar.diamond = true;
       trail = [{ x: leadStar.x, y: leadStar.y, a: 1 }];
-      // Curve toward first line side
-      rebuildMotionPath(leadStar.x, leadStar.y);
+      heartTrail = [];
+      // Heart around pact text for the four-sentence phase
+      rebuildHeartPath(leadStar.x, leadStar.y);
       leadArc = 0;
     }
 
@@ -1831,21 +1981,108 @@
       }
     }
 
-    function showLine(i) {
+    /**
+     * Framerate-independent heart outline: sample by arc progress so the glitter
+     * path accumulates even when the lead moves <1px/frame at 60–120Hz.
+     * Never shift() oldest points — the full outline must stay until galaxy dissolve.
+     */
+    function pushHeartTrail(x, y, prog) {
+      const p = Math.max(0, Math.min(1, prog));
+      const want = Math.min(HEART_SAMPLES, Math.max(1, Math.floor(p * (HEART_SAMPLES - 1)) + 1));
+      while (heartTrail.length < want) {
+        const u = heartTrail.length / Math.max(1, HEART_SAMPLES - 1);
+        const sp = samplePathByArc(u * pathTotalArc);
+        heartTrail.push({
+          x: sp.x,
+          y: sp.y,
+          life: 1,
+          s: between(0.5, 1),
+          tw: Math.random() * Math.PI * 2,
+          gold: Math.random() < 0.72,
+        });
+      }
+      // Tip sparkle follows the live lead
+      const tip = heartTrail[heartTrail.length - 1];
+      if (tip) {
+        tip.x = x;
+        tip.y = y;
+        tip.life = 1;
+      }
+      // Keep the whole outline evenly lit until galaxy dissolve (no early-lobe fade).
+      const life = 0.92 + p * 0.08;
+      for (let i = 0; i < heartTrail.length; i++) heartTrail[i].life = life;
+    }
+
+    function triggerShine() {
+      lineEl.classList.remove("intro-shiny-run");
+      // Force restart so each sentence gets one slow reflection
+      void lineEl.offsetWidth;
+      lineEl.classList.add("intro-shiny-run");
+    }
+
+    let shineSyncedForLine = -1;
+    function maybeSyncShineWithStar(sx, sy) {
+      if (wordSub !== "hold" || shineSyncedForLine === wordIndex) return;
+      const g = heartGeom || computeHeartGeom();
+      // Sync once when the lead star passes near the text / heart crown
+      if (Math.hypot(sx - g.cx, sy - (g.cy - 10 * (g.sy || 1))) < Math.min(W, H) * 0.22) {
+        shineSyncedForLine = wordIndex;
+        triggerShine();
+      }
+    }
+
+    function fitAndShowLine(i, animateIn) {
       const spec = LINES[i];
       if (!spec) return;
-      const fs = Math.round((i === LINES.length - 1 ? 28 : 22) * (spec.scale || 1) * (W < 480 ? 0.86 : 1));
-      lineEl.style.fontSize = fs + "px";
+      const isFinal = i === LINES.length - 1;
+      const base = isFinal ? LINE_FS_FINAL : LINE_FS_REGULAR;
+      const narrow = W < 480;
+      const g = heartGeom || computeHeartGeom();
+      // Width at the lobe band (~full heart width) minus clearance.
+      const maxW = Math.max(120, (g.heartW || g.innerW || W * 0.8) * (narrow ? 0.66 : 0.68) - 20);
+      let fs = base * (narrow ? 0.92 : 1);
+      const minFs = narrow ? 15 : 16;
       lineEl.textContent = spec.text;
-      lineEl.style.opacity = "1";
-      lineEl.style.transform = "translateY(0)";
+      lineEl.style.whiteSpace = "nowrap";
+      lineEl.style.fontSize = fs + "px";
+      placePactTextInHeart();
+      // Measure after fonts are ready; shrink to keep a single readable line inside the heart.
+      const applyFit = () => {
+        placePactTextInHeart();
+        lineEl.style.fontSize = fs + "px";
+        let guard = 40;
+        while (guard-- > 0 && lineEl.scrollWidth > maxW && fs - 0.5 >= minFs - 1e-6) {
+          fs -= 0.5;
+          lineEl.style.fontSize = fs + "px";
+        }
+        if (fs < minFs) {
+          fs = minFs;
+          lineEl.style.fontSize = fs + "px";
+        }
+      };
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(applyFit).catch(applyFit);
+      }
+      applyFit();
+      if (animateIn !== false) {
+        lineEl.style.opacity = "1";
+        lineEl.style.transform = "translateY(0)";
+        shineSyncedForLine = -1;
+        // Start a shine; may re-trigger when star is nearby
+        triggerShine();
+      }
       lineShownAt = performance.now();
       wordSub = "in";
+    }
+
+    function showLine(i) {
+      fitAndShowLine(i, true);
     }
 
     function hideLine() {
       lineEl.style.opacity = "0";
       lineEl.style.transform = "translateY(-6px)";
+      lineEl.classList.remove("intro-shiny-run");
     }
 
     function snapshotLead() {
@@ -1855,16 +2092,21 @@
     }
 
     function seedGalaxyFromTrail() {
-      // Trail only seeds the galaxy center + lead arm phase — do NOT stamp trail points
-      // as a visible polyline (that caused horizontal streaks / rings).
+      // Heart/golden trail dissolves into galaxy center + lead arm phase —
+      // do NOT stamp trail points as a visible polyline (that caused streaks / rings).
       // Bias center toward screen middle so the spiral reads as a centered galaxy
-      const lx = leadStar ? leadStar.x : W * 0.5;
-      const ly = leadStar ? leadStar.y : H * 0.42;
-      galaxyCx = lerp(lx, W * 0.5, 0.62);
-      galaxyCy = lerp(ly, H * 0.4, 0.45);
+      const g = heartGeom || computeHeartGeom();
+      const lx = leadStar ? leadStar.x : g.cx;
+      const ly = leadStar ? leadStar.y : g.cy;
+      galaxyCx = lerp(g.cx, W * 0.5, 0.35);
+      galaxyCy = lerp(g.cy, H * 0.4, 0.4);
+      // Nudge slightly toward where the heart/lead finished
+      galaxyCx = lerp(galaxyCx, lx, 0.25);
+      galaxyCy = lerp(galaxyCy, ly, 0.2);
       galaxySpin = 0;
       if (leadStar) trail = [{ x: leadStar.x, y: leadStar.y, a: 1 }];
       else trail = [];
+      heartTrail = []; // dissolve heart outline into the spiral
 
       // Clear firework debris entirely — no scattered rainbow remnants
       particles.length = 0;
@@ -2353,36 +2595,49 @@
       ctx.save();
       ctx.translate(s.x, s.y);
       if (s.isLead) {
-        // Match v3 cake particles: crisp luminous core + delicate 4-point cross glints
-        const arm = 4.2 + tw * 3.2;
-        const thin = 0.55 + tw * 0.25;
-        ctx.globalAlpha = a * 0.55;
-        ctx.strokeStyle = "rgba(255,248,230,0.95)";
-        ctx.lineWidth = 0.55;
+        // Cake sparkle style, ~+40% brighter: brilliant white diamond core,
+        // delicate rays, subtle warm-gold glow — distinguishable, not oversized/blurry.
+        const arm = 5.4 + tw * 3.6;
+        const thin = 0.62 + tw * 0.28;
+        // Soft warm-gold bloom (tight — no heavy haze)
+        ctx.globalAlpha = a * 0.2;
+        const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 7.5);
+        glow.addColorStop(0, "rgba(255,236,180,0.95)");
+        glow.addColorStop(0.45, "rgba(255,210,130,0.35)");
+        glow.addColorStop(1, "rgba(255,200,120,0)");
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+        // Primary cross rays
+        ctx.globalAlpha = a * 0.72;
+        ctx.strokeStyle = "rgba(255,252,245,0.98)";
+        ctx.lineWidth = 0.65;
         ctx.beginPath();
         ctx.moveTo(-arm, 0);
         ctx.lineTo(arm, 0);
         ctx.moveTo(0, -arm);
         ctx.lineTo(0, arm);
         ctx.stroke();
-        ctx.globalAlpha = a * 0.28;
-        ctx.strokeStyle = "rgba(255,220,150,0.85)";
-        ctx.lineWidth = 0.4;
+        // Diagonal delicate rays
+        ctx.globalAlpha = a * 0.34;
+        ctx.strokeStyle = "rgba(255,224,160,0.9)";
+        ctx.lineWidth = 0.45;
         ctx.beginPath();
-        ctx.moveTo(-thin * 3.2, -thin * 3.2);
-        ctx.lineTo(thin * 3.2, thin * 3.2);
-        ctx.moveTo(thin * 3.2, -thin * 3.2);
-        ctx.lineTo(-thin * 3.2, thin * 3.2);
+        ctx.moveTo(-thin * 3.6, -thin * 3.6);
+        ctx.lineTo(thin * 3.6, thin * 3.6);
+        ctx.moveTo(thin * 3.6, -thin * 3.6);
+        ctx.lineTo(-thin * 3.6, thin * 3.6);
         ctx.stroke();
-        ctx.globalAlpha = a * 0.22;
-        ctx.fillStyle = "hsla(44, 95%, 88%, 1)";
-        ctx.beginPath();
-        ctx.arc(0, 0, 2.1, 0, Math.PI * 2);
+        // Brilliant white diamond center
+        ctx.globalAlpha = a * 0.95;
+        ctx.fillStyle = "#ffffff";
+        drawDiamond(0, 0, 2.35);
         ctx.fill();
-        ctx.globalAlpha = Math.min(1, a * 1.2);
-        ctx.fillStyle = "#fffef6";
+        ctx.globalAlpha = Math.min(1, a * 1.15);
+        ctx.fillStyle = "#fffef8";
         ctx.beginPath();
-        ctx.arc(0, 0, 1.15, 0, Math.PI * 2);
+        ctx.arc(0, 0, 1.05, 0, Math.PI * 2);
         ctx.fill();
       } else if (s.diamond) {
         // Tiny cross glint like cake diamonds — not a filled diamond glyph
@@ -2412,19 +2667,63 @@
     }
 
     function drawTrail() {
-      if (trail.length < 1) return;
       ctx.save();
-      for (let i = 0; i < trail.length; i++) {
-        const pt = trail[i];
-        const age = 1 - i / Math.max(1, trail.length); // older = smaller / dimmer
-        const alpha = (pt.a || 0) * 0.42 * (pt.s || 1) * (0.25 + age * 0.75);
-        if (alpha < 0.015) continue;
-        const sz = lerp(0.9, 0.2, age);
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = "hsla(44, 90%, 94%, 1)";
+      // Persistent golden heart outline (soft stroke + cake-style sparkles)
+      if (heartTrail.length > 1) {
+        const tNow = performance.now() * 0.001;
+        // Delicate continuous gold ribbon under the glitter
+        ctx.globalAlpha = 0.4;
+        ctx.strokeStyle = "rgba(255, 214, 140, 0.98)";
+        ctx.lineWidth = 1.55;
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, sz, 0, Math.PI * 2);
-        ctx.fill();
+        for (let i = 0; i < heartTrail.length; i++) {
+          const pt = heartTrail[i];
+          if (i === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        }
+        ctx.stroke();
+        for (let i = 0; i < heartTrail.length; i++) {
+          const pt = heartTrail[i];
+          const tw = 0.78 + Math.sin((pt.tw || 0) + tNow * 3.2) * 0.22;
+          const alpha = (pt.life || 0) * 0.78 * (pt.s || 1) * tw;
+          if (alpha < 0.03) continue;
+          const sz = (0.95 + (pt.s || 1) * 0.55) * (0.9 + tw * 0.15);
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = pt.gold
+            ? "hsla(42, 95%, 78%, 1)"
+            : "hsla(48, 92%, 93%, 1)";
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, sz * 0.7, 0, Math.PI * 2);
+          ctx.fill();
+          if (pt.gold && alpha > 0.22) {
+            const g = sz * 1.35;
+            ctx.globalAlpha = alpha * 0.65;
+            ctx.strokeStyle = "hsla(44, 92%, 90%, 1)";
+            ctx.lineWidth = 0.55;
+            ctx.beginPath();
+            ctx.moveTo(pt.x - g, pt.y);
+            ctx.lineTo(pt.x + g, pt.y);
+            ctx.moveTo(pt.x, pt.y - g);
+            ctx.lineTo(pt.x, pt.y + g);
+            ctx.stroke();
+          }
+        }
+      }
+      if (trail.length >= 1) {
+        for (let i = 0; i < trail.length; i++) {
+          const pt = trail[i];
+          const age = 1 - i / Math.max(1, trail.length); // older = smaller / dimmer
+          const alpha = (pt.a || 0) * 0.42 * (pt.s || 1) * (0.25 + age * 0.75);
+          if (alpha < 0.015) continue;
+          const sz = lerp(0.9, 0.2, age);
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = "hsla(44, 90%, 94%, 1)";
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, sz, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.restore();
     }
@@ -2547,6 +2846,7 @@
       showLine(0);
       snapshotLead();
       setPhase("words");
+      wordsPhaseStart = performance.now();
       handoffWatch = Date.now();
       lastPhaseChangeAt = Date.now();
       lastPhaseSeen = "words";
@@ -2556,6 +2856,10 @@
           prepCakeEarly();
         }
       }, 700);
+    }
+
+    function lineHoldMs() {
+      return wordIndex === LINES.length - 1 ? LINE_HOLD_FINAL_MS : LINE_HOLD_MS;
     }
 
     function advanceSequence(now) {
@@ -2573,7 +2877,7 @@
         const dt = Math.min(0.05, (now - (lastGalaxyNow || now)) / 1000) || 0.016;
         lastGalaxyNow = now;
         ensureCakeHidden();
-        updateLeadAlongPath(dt);
+        updateLeadAlongPath(dt, now);
         if (wordSub === "in") {
           if (elapsed >= LINE_MOVE_MS) {
             wordSub = "hold";
@@ -2582,7 +2886,7 @@
           }
         } else if (wordSub === "hold") {
           warmLiveTargetsAsync();
-          if (elapsed >= LINE_HOLD_MS) {
+          if (elapsed >= lineHoldMs()) {
             wordSub = "out";
             phaseStart = now;
             hideLine();
@@ -2592,9 +2896,12 @@
           if (elapsed >= LINE_FADE_MS) {
             wordIndex += 1;
             if (wordIndex >= LINES.length) {
-              // Last line faded — same star keeps turning; trail → first arm
-              // Preserve the existing journey path (position / direction / velocity)
+              // Last line faded — heart trail dissolves; rebuild journey to candle
+              const lx = leadStar ? leadStar.x : W * 0.5;
+              const ly = leadStar ? leadStar.y : H * 0.42;
               seedGalaxyFromTrail();
+              rebuildMotionPath(lx, ly);
+              leadArc = 0;
               ensurePathEndsAtCandle();
               setPhase("galaxy");
             } else {
