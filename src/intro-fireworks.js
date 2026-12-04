@@ -787,17 +787,9 @@
       }
     }
 
-    function getThree() {
-      return window.__THREE__ || null;
-    }
-
     function getScratchVec3() {
       if (_tmpVec3) return _tmpVec3;
-      const THREE = getThree();
-      if (THREE && THREE.Vector3) {
-        _tmpVec3 = new THREE.Vector3();
-        return _tmpVec3;
-      }
+      // window.__THREE__ is only a version string in this build — do not use it as a namespace.
       // Minimal stand-in that satisfies Object3D.getWorldPosition(target)
       _tmpVec3 = {
         x: 0,
@@ -818,6 +810,20 @@
         },
       };
       return _tmpVec3;
+    }
+
+    function makeColor(r, g, b) {
+      return {
+        r,
+        g,
+        b,
+        setRGB(rr, gg, bb) {
+          this.r = rr;
+          this.g = gg;
+          this.b = bb;
+          return this;
+        },
+      };
     }
 
     function findCandleParts(scene, force) {
@@ -868,61 +874,66 @@
       const camera = st.camera;
       try {
         camera.updateMatrixWorld(true);
-        if (typeof camera.updateProjectionMatrix === "function") camera.updateProjectionMatrix();
       } catch (_) {}
-      const THREE = getThree();
-      if (THREE && THREE.Vector3 && typeof camera.matrixWorldInverse !== "undefined") {
-        try {
-          const v = new THREE.Vector3(wx, wy, wz);
-          v.project(camera);
-          if (v.z < -1.2 || v.z > 1.2) return null;
-          return {
-            x: (v.x * 0.5 + 0.5) * W,
-            y: (-v.y * 0.5 + 0.5) * H,
-            z: v.z,
-            wx,
-            wy,
-            wz,
-          };
-        } catch (_) {}
-      }
-      const e = camera.matrixWorldInverse.elements;
-      const p = camera.projectionMatrix.elements;
-      const x = wx;
-      const y = wy;
-      const z = wz;
-      const ex = e[0] * x + e[4] * y + e[8] * z + e[12];
-      const ey = e[1] * x + e[5] * y + e[9] * z + e[13];
-      const ez = e[2] * x + e[6] * y + e[10] * z + e[14];
-      const ew = e[3] * x + e[7] * y + e[11] * z + e[15];
-      const inv = ew !== 0 ? 1 / ew : 1;
-      const vx = ex * inv;
-      const vy = ey * inv;
-      const vz = ez * inv;
-      if (vz < -1.2 || vz > 1.2) return null;
-      const cx = (vx * 0.5 + 0.5) * W;
-      const cy = (-vy * 0.5 + 0.5) * H;
-      return { x: cx, y: cy, z: vz, wx, wy, wz };
+      const e = camera.matrixWorldInverse && camera.matrixWorldInverse.elements;
+      const p = camera.projectionMatrix && camera.projectionMatrix.elements;
+      if (!e || !p) return null;
+      // View transform
+      const vx = e[0] * wx + e[4] * wy + e[8] * wz + e[12];
+      const vy = e[1] * wx + e[5] * wy + e[9] * wz + e[13];
+      const vz = e[2] * wx + e[6] * wy + e[10] * wz + e[14];
+      const vw = e[3] * wx + e[7] * wy + e[11] * wz + e[15];
+      // Projection (previous code loaded p but never applied it → tip always rejected)
+      const cx = p[0] * vx + p[4] * vy + p[8] * vz + p[12] * vw;
+      const cy = p[1] * vx + p[5] * vy + p[9] * vz + p[13] * vw;
+      const cz = p[2] * vx + p[6] * vy + p[10] * vz + p[14] * vw;
+      const cw = p[3] * vx + p[7] * vy + p[11] * vz + p[15] * vw;
+      if (!Number.isFinite(cw) || Math.abs(cw) < 1e-8) return null;
+      const ndcX = cx / cw;
+      const ndcY = cy / cw;
+      const ndcZ = cz / cw;
+      if (ndcZ < -1.25 || ndcZ > 1.25) return null;
+      return {
+        x: (ndcX * 0.5 + 0.5) * W,
+        y: (-ndcY * 0.5 + 0.5) * H,
+        z: ndcZ,
+        wx,
+        wy,
+        wz,
+      };
     }
 
     function readCandleTipScreen() {
       const st = getR3FState();
       if (!st || !st.scene || !st.camera) return candleTip;
       const parts = findCandleParts(st.scene);
-      if (!parts || !parts.flame) return candleTip; // no highest-particle fallback
-      try {
-        parts.flame.updateMatrixWorld(true);
-        const pos = getScratchVec3();
-        parts.flame.getWorldPosition(pos);
-        const rad =
-          (parts.flame.geometry && parts.flame.geometry.parameters && parts.flame.geometry.parameters.radius) || 0.09;
-        const tip = projectWorldToScreen(pos.x, pos.y + rad * 0.85, pos.z);
-        if (tip) {
-          tip.wy = pos.y + rad * 0.85;
-          candleTip = tip;
-          return tip;
-        }
-      } catch (_) {}
+      let wx = 0;
+      let wy = 6.62; // v3 flame-top world Y (axis-centered candle)
+      let wz = 0;
+      let haveMesh = false;
+      if (parts && parts.flame) {
+        try {
+          parts.flame.updateMatrixWorld(true);
+          const pos = getScratchVec3();
+          parts.flame.getWorldPosition(pos);
+          const rad =
+            (parts.flame.geometry && parts.flame.geometry.parameters && parts.flame.geometry.parameters.radius) || 0.09;
+          wx = pos.x;
+          wy = pos.y + rad * 0.85;
+          wz = pos.z;
+          haveMesh = Number.isFinite(wx) && Number.isFinite(wy) && Number.isFinite(wz);
+        } catch (_) {}
+      }
+      if (!haveMesh && !(parts && parts.flame)) {
+        // No candle mesh yet — keep prior tip; never fall back to highest cake particle
+        return candleTip;
+      }
+      const tip = projectWorldToScreen(wx, wy, wz);
+      if (tip) {
+        tip.wy = wy;
+        candleTip = tip;
+        return tip;
+      }
       return candleTip;
     }
 
@@ -967,10 +978,9 @@
     function blackoutCakeParticles(state) {
       if (!state || !state.cloud) return;
       const cloud = state.cloud;
-      const THREE = getThree();
       const count = state.count;
-      if (cloud.instanceColor && THREE && THREE.Color) {
-        const c = new THREE.Color(0, 0, 0);
+      if (cloud.instanceColor && typeof cloud.setColorAt === "function") {
+        const c = makeColor(0, 0, 0);
         for (let i = 0; i < count; i++) cloud.setColorAt(i, c);
         cloud.instanceColor.needsUpdate = true;
       } else if (cloud.instanceColor && cloud.instanceColor.array) {
@@ -995,8 +1005,8 @@
       // spread 0 → cutoff above cake (nothing lit); 1 → below cake (all lit)
       const cutoff = maxY - span * spread;
       const soft = span * 0.06;
-      const THREE = getThree();
-      const tmp = THREE && THREE.Color ? new THREE.Color() : null;
+      const tmp = makeColor(0, 0, 0);
+      const canSet = typeof cloud.setColorAt === "function";
       for (let i = 0; i < count; i++) {
         const y = ys[i];
         let k = (y - (cutoff - soft)) / (soft * 2);
@@ -1005,7 +1015,7 @@
         k = k * k * (3 - 2 * k);
         if (colors && cloud.instanceColor) {
           const o = i * 3;
-          if (tmp) {
+          if (canSet) {
             tmp.setRGB(colors[o] * k, colors[o + 1] * k, colors[o + 2] * k);
             cloud.setColorAt(i, tmp);
           } else {
@@ -1087,14 +1097,14 @@
     /** Keep cake + party props invisible while intro plays; load continues underneath. */
     function applyCakeIntroDim(on) {
       const st = getR3FState();
-      if (!st || !st.scene) return;
+      if (!st || !st.scene) return false;
       const parts = findCandleParts(st.scene, true);
-      if (!parts) return;
+      if (!parts || !parts.cloud) return false;
       document.documentElement.classList.add("intro-cake-dimming");
       document.documentElement.classList.remove("intro-cake-igniting");
       try {
         if (on) {
-          if (!particleLitState && parts.cloud) {
+          if (!particleLitState || particleLitState.cloud !== parts.cloud) {
             particleLitState = captureParticleLitState(parts.cloud);
           }
           if (particleLitState) blackoutCakeParticles(particleLitState);
@@ -1107,7 +1117,7 @@
             rememberMatRest(mat);
             mat.emissiveIntensity = 0.01;
             mat.opacity = 0.02;
-            obj.visible = key === "candleBody" ? false : true;
+            obj.visible = false;
           }
           if (parts.candleLight) {
             if (parts.candleLight.userData.__introIntensity == null) {
@@ -1119,9 +1129,24 @@
           }
           if (parts.cloud) parts.cloud.visible = true;
           cakeHidden = true;
+          candleDimmed = true;
+          return true;
         }
       } catch (_) {}
       candleDimmed = !!on;
+      return cakeHidden;
+    }
+
+    /** Retry hide until R3F store + candle cloud exist (first canvas frames often miss the store). */
+    function ensureCakeHidden() {
+      if (phase === "ignite" || phase === "leaving" || finished) return;
+      if (cakeHidden && particleLitState && decorHidden.length) {
+        // Re-assert blackout in case expand/idle rewrote instance colors
+        blackoutCakeParticles(particleLitState);
+        for (const obj of decorHidden) if (obj) obj.visible = false;
+        return;
+      }
+      applyCakeIntroDim(true);
     }
 
     function igniteCakeFromCandle(t) {
@@ -1726,135 +1751,81 @@
     }
 
     function seedGalaxyFromTrail() {
+      // Trail only seeds the galaxy center + lead arm phase — do NOT stamp trail points
+      // as a visible polyline (that caused horizontal streaks / rings).
       galaxyCx = leadStar ? leadStar.x : W * 0.5;
       galaxyCy = leadStar ? leadStar.y : H * 0.42;
+      if (trail.length > 8) {
+        let sx = 0;
+        let sy = 0;
+        let n = 0;
+        for (let i = Math.floor(trail.length * 0.35); i < trail.length; i++) {
+          sx += trail[i].x;
+          sy += trail[i].y;
+          n += 1;
+        }
+        if (n > 0) {
+          galaxyCx = sx / n;
+          galaxyCy = sy / n;
+        }
+      }
       galaxySpin = 0;
-      // Do NOT stamp lastGalaxyNow here — updateGalaxy owns dt (avoids zero-spin frames).
-      const armSeeds = [];
-      const trailCopy = trail.length ? trail.slice() : [];
-      // Keep a short live trail behind the lead; do NOT wipe before sampling extras.
       if (leadStar) trail = [{ x: leadStar.x, y: leadStar.y, a: 1 }];
       else trail = [];
-
-      // Trail → first spiral arm (resample along the captured path, not a collapsed point)
-      for (let i = 0; i < trailCopy.length; i++) {
-        const t = trailCopy[i];
-        const s = makeCakeStyleStar(t.x, t.y);
-        s.arm = 0;
-        const dx = t.x - galaxyCx;
-        const dy = t.y - galaxyCy;
-        s.r = Math.max(14, Math.hypot(dx, dy));
-        s.a = Math.atan2(dy, dx);
-        s.alpha = Math.min(1, 0.5 + (t.a || 0.5) * 0.5);
-        s.size = between(1.35, 2.35);
-        s.join = 0;
-        s.fromX = s.x;
-        s.fromY = s.y;
-        // Gold-only — no leftover firework rainbow
-        s.hue = between(38, 48);
-        armSeeds.push(s);
-      }
-      // Dense first arm samples from trailCopy (bugfix: previously sampled wiped trail → bright ring)
-      const src = trailCopy.length >= 2 ? trailCopy : null;
-      for (let i = 0; i < 110; i++) {
-        let px;
-        let py;
-        let baseA;
-        let baseR;
-        if (src) {
-          const u = i / 109;
-          const idx = Math.min(src.length - 1, (u * (src.length - 1)) | 0);
-          const a = src[idx];
-          const b = src[Math.min(src.length - 1, idx + 1)];
-          const f = u * (src.length - 1) - idx;
-          px = lerp(a.x, b.x, f);
-          py = lerp(a.y, b.y, f);
-          baseR = Math.max(18, Math.hypot(px - galaxyCx, py - galaxyCy));
-          baseA = Math.atan2(py - galaxyCy, px - galaxyCx);
-          // Soft spiral offset outward so arm densifies without a nucleus ring
-          const spiral = u * 0.55 + between(-0.06, 0.06);
-          baseA += spiral;
-          baseR *= 0.92 + u * 0.35 + between(-0.04, 0.04);
-          px = galaxyCx + Math.cos(baseA) * baseR;
-          py = galaxyCy + Math.sin(baseA) * baseR * 0.62;
-        } else {
-          const u = i / 109;
-          baseR = lerp(28, Math.min(W, H) * 0.38, Math.pow(u, 0.75));
-          baseA = u * 5.8 + between(-0.08, 0.08);
-          px = galaxyCx + Math.cos(baseA) * baseR;
-          py = galaxyCy + Math.sin(baseA) * baseR * 0.62;
-        }
-        const s = makeCakeStyleStar(px, py);
-        s.arm = 0;
-        s.r = Math.max(16, Math.hypot(s.x - galaxyCx, s.y - galaxyCy));
-        s.a = Math.atan2(s.y - galaxyCy, s.x - galaxyCx);
-        s.join = (i / 110) * 0.18;
-        s.alpha = 0.2;
-        s.fromX = s.x;
-        s.fromY = s.y;
-        s.hue = between(40, 48);
-        s.size = between(1.2, 2.2);
-        armSeeds.push(s);
-      }
 
       // Clear firework debris entirely — no scattered rainbow remnants
       particles.length = 0;
       sparks.length = 0;
       skyStars.length = 0;
 
-      // Dense logarithmic spiral galaxy (warm gold; Three.js spiral look)
+      // Dense logarithmic spiral (Three.js webgpu_tsl_galaxy look, gold)
       const BRANCHES = 4;
-      const total = Math.min(MAX_SKY - armSeeds.length, 520);
+      const Rmax = Math.min(W, H) * 0.42;
+      const seeds = [];
+      const total = Math.min(MAX_SKY - 4, 620);
+      const leadA0 =
+        leadStar != null
+          ? Math.atan2(leadStar.y - galaxyCy, leadStar.x - galaxyCx)
+          : 0;
       for (let i = 0; i < total; i++) {
         const arm = i % BRANCHES;
-        const u = Math.pow(Math.random(), 0.55);
-        const r = lerp(22, Math.min(W, H) * 0.44, u);
-        // Log spiral: θ = arm offset + twist * ln(r)
-        const twist = 3.1;
+        // Bias density toward core (pow < 1 → more near center, but avoid r≈0 ring)
+        const u = Math.pow(Math.random(), 0.62);
+        const r = lerp(Rmax * 0.06, Rmax, u);
+        const twist = 2.85;
         const a =
+          leadA0 +
           (arm / BRANCHES) * Math.PI * 2 +
-          Math.log(1 + r * 0.035) * twist +
-          between(-0.12, 0.12);
-        // Birth near arm locus so they grow in (not from a horizontal a:0 line)
-        const birthR = r * between(0.15, 0.45);
+          Math.log(1 + (r / Rmax) * 6.5) * twist +
+          between(-0.1, 0.1);
+        // Birth already ON the spiral (short radial jitter) so growth densifies arms, not a line
+        const jitter = between(-0.045, 0.045);
+        const br = r * (0.82 + between(0, 0.12));
+        const ba = a + jitter;
         const s = makeCakeStyleStar(
-          galaxyCx + Math.cos(a) * birthR,
-          galaxyCy + Math.sin(a) * birthR * 0.62
+          galaxyCx + Math.cos(ba) * br,
+          galaxyCy + Math.sin(ba) * br * 0.56
         );
         s.arm = arm;
         s.r = r;
         s.a = a;
-        s.join = 0.05 + u * 0.72 + (arm * 0.03);
+        s.join = arm === 0 ? u * 0.22 : 0.08 + u * 0.7 + arm * 0.02;
         s.fromX = s.x;
         s.fromY = s.y;
-        s.alpha = 0.08;
-        s.size = between(1.05, 2.15);
-        s.hue = between(36, 50);
-        s.brightness = between(68, 92);
-        s.diamond = Math.random() < 0.14;
-        armSeeds.push(s);
+        s.alpha = arm === 0 ? 0.35 : 0.1;
+        s.size = between(0.95, 2.05);
+        s.hue = between(38, 48);
+        s.brightness = between(70, 94);
+        s.diamond = Math.random() < 0.12;
+        seeds.push(s);
       }
 
-      skyStars = armSeeds.slice(0, MAX_SKY);
-      for (let i = 0; i < skyStars.length; i++) {
-        const s = skyStars[i];
-        if (!(s.r > 0)) {
-          const u = i / Math.max(1, skyStars.length - 1);
-          s.r = lerp(28, Math.min(W, H) * 0.4, Math.pow(u, 0.8));
-        }
-        // Critical: never leave a stuck at default 0 → horizontal streak
-        if (!Number.isFinite(s.a)) {
-          s.a = (s.arm / BRANCHES) * Math.PI * 2 + (i / skyStars.length) * 5.2;
-        }
-        if (s.join == null) s.join = 0.12 + (i / skyStars.length) * 0.7;
-        if (s.fromX == null) s.fromX = s.x;
-        if (s.fromY == null) s.fromY = s.y;
-        if (s.alpha < 0.06) s.alpha = 0.06;
-      }
+      skyStars = seeds;
       if (leadStar) {
         leadStar.arm = 0;
-        leadStar.r = Math.max(40, Math.hypot(leadStar.x - galaxyCx, leadStar.y - galaxyCy));
+        leadStar.r = Math.max(36, Math.hypot(leadStar.x - galaxyCx, leadStar.y - galaxyCy));
         leadStar.a = Math.atan2(leadStar.y - galaxyCy, leadStar.x - galaxyCx);
+        if (!Number.isFinite(leadStar.a)) leadStar.a = leadA0 || between(0.2, 5);
         leadStar.join = 0;
         leadStar.size = Math.max(leadStar.size, 2.2);
         leadStar.hue = 44;
@@ -1893,10 +1864,10 @@
         s.alpha = Math.min(1, 0.4 + local * 0.58);
         s.tw += dt * 2.2 * (s.twSpeed || 1);
       }
-      // Keep night cover — cake stays particle-blacked, not silhouette-brightened
-      veilAlpha = Math.max(0.55, 1 - grow * 0.25);
+      // Keep cover — cake stays particle-blacked (no premature silhouette)
+      veilAlpha = Math.max(0.78, 1 - grow * 0.12);
       veil.style.opacity = String(veilAlpha);
-      root.style.background = grow > 0.55 ? "rgba(7,11,24,0.55)" : "#070b18";
+      root.style.background = "#070b18";
     }
 
     function warmLiveTargetsAsync() {
@@ -1974,6 +1945,8 @@
 
     function updateSettle(now) {
       settleFrames += 1;
+      ensureCakeHidden();
+      ensurePathEndsAtCandle();
       const wallBase = settleAssigned ? settleStart : phaseStart;
       const wall = Math.max(0, (now - wallBase) / 1000);
       const prev = motionElapsed;
@@ -2041,9 +2014,10 @@
         for (const t of trail) t.a *= 1 - dt * 0.55;
       }
 
-      veilAlpha = Math.max(0.35, 0.7 * (1 - uAll * 0.45));
+      // Keep night cover until ignition — cake is particle-blacked underneath
+      veilAlpha = Math.max(0.72, 0.92 - uAll * 0.12);
       veil.style.opacity = String(veilAlpha);
-      root.style.background = "rgba(7,11,24," + (0.55 * veilAlpha).toFixed(3) + ")";
+      root.style.background = "rgba(7,11,24,0.82)";
 
       const tip = readCandleTipScreen();
       const tipDist =
@@ -2334,6 +2308,7 @@
         const elapsed = now - phaseStart;
         const dt = Math.min(0.05, (now - (lastGalaxyNow || now)) / 1000) || 0.016;
         lastGalaxyNow = now;
+        ensureCakeHidden();
         updateLeadAlongPath(dt);
         if (wordSub === "in") {
           if (elapsed >= LINE_MOVE_MS) {
@@ -2370,6 +2345,7 @@
       }
       if (phase === "galaxy") {
         galaxyFrames += 1;
+        ensureCakeHidden();
         // Catch up toward wall time; go faster only when badly behind (sparse FPS)
         const wall = Math.max(0, (now - phaseStart) / 1000);
         const behind = wall - motionElapsed;
