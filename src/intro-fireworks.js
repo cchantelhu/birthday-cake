@@ -2224,21 +2224,23 @@
       sparks.length = 0;
       skyStars.length = 0;
 
-      // Dense logarithmic spiral (Three.js webgpu_tsl_galaxy look, gold)
+      // Dense logarithmic spiral (fuller arms + inter-arm depth, warm champagne palette)
       const BRANCHES = 4;
       const Rmax = Math.min(W, H) * 0.5;
+      const mobile = W < 520;
       const seeds = [];
-      const total = Math.min(MAX_SKY - 2, 678);
+      const armCount = mobile ? 1280 : 1680; // ~3–4x denser than prior 678 baseline
+      const total = armCount;
       // Lead sits at center — seed arm phase from a stable angle, not atan2(0,0).
       const leadA0 = between(0.4, 2.2);
       for (let i = 0; i < total; i++) {
         const arm = i % BRANCHES;
-        // Core-weighted density; floor radius avoids a bright nucleus ring
-        const u = Math.pow(Math.random(), 0.48);
-        const r = lerp(Rmax * 0.07, Rmax, u);
+        // Stronger center weighting while preserving readable arm lanes.
+        const u = Math.pow(Math.random(), 0.36);
+        const r = lerp(Rmax * 0.03, Rmax, u);
         const twist = 3.15;
-        // Thicker arms: angular scatter grows slightly with radius
-        const armWidth = 0.055 + u * 0.14;
+        // Fuller arms: tighter near core, broader outward.
+        const armWidth = 0.03 + u * 0.16;
         const a =
           leadA0 +
           (arm / BRANCHES) * Math.PI * 2 +
@@ -2255,18 +2257,32 @@
         s.join = arm === 0 ? u * 0.14 : 0.04 + u * 0.62 + arm * 0.012;
         s.fromX = s.x;
         s.fromY = s.y;
-        s.alpha = arm === 0 ? 0.5 : 0.18;
-        s.size = between(1.1, 2.35);
-        s.hue = between(39, 47);
-        s.brightness = between(72, 90);
-        s.diamond = Math.random() < 0.2;
+        s.alpha = arm === 0 ? between(0.54, 0.78) : between(0.22, 0.46);
+        // Multi-layer size buckets for richer 3D depth.
+        const sizeRoll = Math.random();
+        s.size =
+          sizeRoll < 0.62
+            ? between(0.55, 1.25)
+            : sizeRoll < 0.9
+              ? between(1.15, 1.95)
+              : between(1.9, 2.95);
+        // Warm champagne gold + luminous ivory + silver-white + pale-gold.
+        const hRoll = Math.random();
+        s.hue = hRoll < 0.45 ? between(40, 45) : hRoll < 0.78 ? between(46, 52) : between(36, 40);
+        const coreBoost = (1 - u) * 18;
+        s.brightness = between(78, 96) + coreBoost;
+        s.depth = between(-1, 1);
+        // More diamond glints toward center, still delicate.
+        s.diamond = Math.random() < (0.22 + (1 - u) * 0.16);
+        s.flashPhase = between(0, Math.PI * 2);
+        s.flashSharp = between(14, 22);
         seeds.push(s);
       }
-      // Soft haze field between arms (fills density without a hard ring)
-      const hazeN = Math.min(80, MAX_SKY - seeds.length);
+      // Inter-arm haze field to preserve dark lanes while adding luminous depth.
+      const hazeN = mobile ? 260 : 360;
       for (let i = 0; i < hazeN; i++) {
-        const u = Math.pow(Math.random(), 0.7);
-        const r = lerp(Rmax * 0.1, Rmax * 0.85, u);
+        const u = Math.pow(Math.random(), 0.62);
+        const r = lerp(Rmax * 0.06, Rmax * 0.9, u);
         const a = Math.random() * Math.PI * 2;
         const s = makeCakeStyleStar(
           galaxyCx + Math.cos(a) * r * between(0.7, 1),
@@ -2275,14 +2291,47 @@
         s.arm = (i % BRANCHES);
         s.r = r;
         s.a = a;
-        s.join = 0.2 + u * 0.55;
+        s.join = 0.06 + u * 0.58;
         s.fromX = s.x;
         s.fromY = s.y;
-        s.alpha = 0.08;
-        s.size = between(0.7, 1.4);
-        s.hue = between(40, 46);
-        s.brightness = between(60, 78);
-        s.diamond = false;
+        s.alpha = between(0.09, 0.2);
+        s.size = between(0.42, 1.1);
+        s.hue = Math.random() < 0.78 ? between(40, 48) : between(36, 39);
+        s.brightness = between(68, 88) + (1 - u) * 10;
+        s.depth = between(-1, 1);
+        s.diamond = Math.random() < 0.08;
+        s.flashPhase = between(0, Math.PI * 2);
+        s.flashSharp = between(16, 24);
+        seeds.push(s);
+      }
+
+      // Fine stardust to enrich arm texture and 3D layering.
+      const dustN = mobile ? 220 : 320;
+      for (let i = 0; i < dustN; i++) {
+        const arm = i % BRANCHES;
+        const u = Math.pow(Math.random(), 0.44);
+        const r = lerp(Rmax * 0.04, Rmax * 0.96, u);
+        const armWidth = 0.018 + u * 0.09;
+        const a =
+          leadA0 +
+          (arm / BRANCHES) * Math.PI * 2 +
+          Math.log(1 + (r / Rmax) * 7.2) * 3.1 +
+          between(-armWidth, armWidth);
+        const s = makeCakeStyleStar(galaxyCx + Math.cos(a) * r, galaxyCy + Math.sin(a) * r * 0.56);
+        s.arm = arm;
+        s.r = r;
+        s.a = a;
+        s.join = between(0.02, 0.45);
+        s.fromX = s.x;
+        s.fromY = s.y;
+        s.alpha = between(0.08, 0.26);
+        s.size = between(0.26, 0.72);
+        s.hue = between(41, 49);
+        s.brightness = between(80, 98) + (1 - u) * 8;
+        s.depth = between(-1, 1);
+        s.diamond = Math.random() < 0.05;
+        s.flashPhase = between(0, Math.PI * 2);
+        s.flashSharp = between(18, 26);
         seeds.push(s);
       }
 
@@ -2331,7 +2380,8 @@
           s.x = tx;
           s.y = ty;
         }
-        s.alpha = Math.min(1, 0.4 + local * 0.58);
+        // ~30–40% brighter presence, while preserving readable spiral lanes.
+        s.alpha = Math.min(1, 0.52 + local * 0.6);
         s.tw += dt * 2.2 * (s.twSpeed || 1);
       }
       // Keep cover — cake stays particle-blacked (no premature silhouette)
@@ -2697,11 +2747,15 @@
       if (!s) return;
       if (!Number.isFinite(s.x) || !Number.isFinite(s.y)) return;
       const tw = 0.78 + Math.sin(s.tw || 0) * 0.16;
-      const a = (s.alpha != null ? s.alpha : 1) * tw;
+      const depth = s.depth != null ? s.depth : 0;
+      const flashWave = Math.max(0, Math.sin((s.flashPhase || 0) + (s.tw || 0) * 0.72));
+      const flash = Math.pow(flashWave, s.flashSharp || 18);
+      const a = (s.alpha != null ? s.alpha : 1) * tw * (1 + flash * 0.42);
       if (a < 0.04) return;
-      const size = (s.size || 1.8) * (s.isLead ? 1.0 : 1.05) * SCALE;
+      const depthScale = 1 + depth * 0.22;
+      const size = (s.size || 1.8) * depthScale * (s.isLead ? 1.0 : 1.05) * SCALE;
       const hue = s.hue != null ? s.hue : 42;
-      const br = s.brightness != null ? s.brightness : 82;
+      const br = (s.brightness != null ? s.brightness : 82) + flash * 16 + depth * 2;
       ctx.save();
       ctx.translate(s.x, s.y);
       if (s.isLead) {
