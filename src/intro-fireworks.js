@@ -72,7 +72,7 @@
     // index bundle bumped for wish-frame viewport centering only (particle design unchanged).
     const CAKE_SCRIPTS = [
       "./src/wish-frames.js?v=116",
-      "./assets/index-CZPyPNxJ.js?v=117",
+      "./assets/index-CZPyPNxJ.js?v=118",
       "./src/wish-layer.js?v=116",
     ];
 
