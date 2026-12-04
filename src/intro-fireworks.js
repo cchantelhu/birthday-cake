@@ -37,7 +37,7 @@
       (4 - 1) * (LINE_MOVE_MS + LINE_HOLD_MS + LINE_FADE_MS) +
       LINE_MOVE_MS +
       LINE_HOLD_FINAL_MS;
-    const HEART_FADE_MS = 700; // dissolve completed heart while galaxy forms (~0.6–0.8s)
+    const HEART_FADE_MS = 800; // dissolve completed heart while galaxy forms (~0.6–0.8s)
     const MAX_SKY = 680;
     const MAX_TRAIL = 110;
     const HEART_SAMPLES = 168; // framerate-independent heart outline glitter
