@@ -388,6 +388,7 @@
     let heartTrail = []; // persistent golden sparkles revealing the heart outline
     let heartFadeStart = 0; // performance.now when heart→galaxy dissolve begins
     let heartFadeMul = 1; // 1 → 0 over HEART_FADE_MS while galaxy forms
+    let heartFadeU = 0; // eased 0→1 progress (capped per frame for low-FPS)
     let phaseStart = 0;
     let wordsPhaseStart = 0;
     let wordIndex = 0;
@@ -1603,11 +1604,11 @@
 
     function updateHeartFade(now) {
       if (!heartFadeStart) return;
-      const u = Math.min(1, Math.max(0, (now - heartFadeStart) / HEART_FADE_MS));
-      // Linear dissolve so the completed heart stays briefly readable into the galaxy.
-      heartFadeMul = 1 - u;
+      const uWall = Math.min(1, Math.max(0, (now - heartFadeStart) / HEART_FADE_MS));
+      // Cap per-frame progress so a stalled RAF cannot skip the whole dissolve.
+      heartFadeU = Math.min(1, Math.max(heartFadeU, Math.min(uWall, heartFadeU + 0.14)));
+      heartFadeMul = 1 - heartFadeU;
       // Optional dissolve capture when URL has captureFade=1 (verification only).
-      // Wide band so low-FPS mobile still lands a frame while the heart is visible.
       if (
         /(?:\?|&)captureFade=1(?:&|$)/.test(location.search || "") &&
         !window.__heartFadeShot &&
@@ -1623,10 +1624,11 @@
           };
         } catch (_) {}
       }
-      if (u >= 1) {
+      if (heartFadeU >= 1) {
         heartTrail = [];
         heartFadeStart = 0;
         heartFadeMul = 0;
+        heartFadeU = 0;
       }
     }
 
@@ -1637,6 +1639,7 @@
       hideLine();
       heartFadeStart = now != null ? now : performance.now();
       heartFadeMul = 1;
+      heartFadeU = 0;
       // Keep completed heart visible while it dissolves into the spiral.
       seedGalaxyFromTrail({ keepHeart: true });
       rebuildMotionPath(lx, ly);
