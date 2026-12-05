@@ -12,7 +12,7 @@
  *      remaining sweep up; pick up gold + diamond glints; lead settles TOP last)
  *   5) star touches candle tip → diamond flash → staggered cake illuminate;
  *      greeting + controls fade in after illumination — no frozen hold/timer handoff.
- * Cake scene stays on birthday-cake-v3 baseline (?v=116 scripts; focus centering may bump cache).
+ * Cake scene stays on birthday-cake-v3 baseline; focus/mobile cache tags bump with product fixes.
  */
 (function () {
   function boot() {
@@ -69,11 +69,11 @@
     ];
 
     // Cake scripts pinned to birthday-cake-v3 / post-PR#48 cache tags.
-    // index bundle bumped for world-space selected wish-frame focus (vs rotating parent).
+    // index bundle: exact world-pose wish focus + mobile focus scale / camera.
     const CAKE_SCRIPTS = [
-      "./src/wish-frames.js?v=117",
-      "./assets/index-CZPyPNxJ.js?v=120",
-      "./src/wish-layer.js?v=117",
+      "./src/wish-frames.js?v=118",
+      "./assets/index-CZPyPNxJ.js?v=121",
+      "./src/wish-layer.js?v=118",
     ];
     const MUSIC_URL = "./audio/happy-birthday-acoustic-guitar.mp3";
 
@@ -755,6 +755,15 @@
       const ac = ensureAudio();
       if (!ac) return;
       if (ac.state === "suspended") ac.resume().catch(() => {});
+      // iOS / autoplay policies: a short silent buffer in the gesture (or best-effort
+      // at boot) is the standard unlock; visuals never wait on this.
+      try {
+        const buf = ac.createBuffer(1, 1, ac.sampleRate);
+        const src = ac.createBufferSource();
+        src.buffer = buf;
+        src.connect(ac.destination);
+        src.start(0);
+      } catch (_) {}
       audioUnlocked = true;
       preloadSfx();
       preloadMusic();
@@ -2398,10 +2407,10 @@
       // almost no inter-arm haze so dark lanes stay readable (no squared silhouette).
       // Formation seats match pre-birthAtLead (PR #69 / v9): spiral seats, not expand-from-lead.
       const BRANCHES = 4;
-      const mobile = W < 520;
-      // Independent H/V scale for immersive depth across viewports.
-      const rx = W * (mobile ? 0.94 : 0.86);
-      const ry = H * (mobile ? 0.52 : 0.44);
+      const mobile = W < 700 || W / Math.max(1, H) < 0.75;
+      // Independent H/V scale; mobile keeps ~80–85% width with side margins (not edge-to-edge).
+      const rx = W * (mobile ? 0.84 : 0.86);
+      const ry = H * (mobile ? 0.48 : 0.44);
       galaxyAspectY = ry / Math.max(1, rx);
       const Rmax = rx;
       // Slight arm asymmetry; ~10–15% thicker than v9 for fuller arms/tails, dark lanes kept.
