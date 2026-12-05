@@ -2262,10 +2262,9 @@
         { rgb: [255, 230, 176], w: 0.18, tone: "ivory" }, // #FFE6B0
         { rgb: [255, 247, 230], w: 0.14, tone: "warmWhite" }, // #FFF7E6 diamond highlights
       ];
-      function pickPalette(preferBodyGold) {
-        // Exact cake weights; optional soft lean away from warm-white for body dust.
+      function pickPalette() {
+        // Exact cake particle weights (no silver; warm-white reserved by weight for highlights).
         let roll = Math.random();
-        if (preferBodyGold) roll = Math.min(0.999, roll * 0.9);
         let acc = 0;
         for (const p of palette) {
           acc += p.w;
@@ -2357,8 +2356,7 @@
           s.brightness = between(104, 122) + nearCore * 10;
           s.diamond = true;
         }
-        // Body gold lean for dust/stars; diamonds may take warm-white highlight slots.
-        const picked = pickPalette(layer !== "diamond");
+        const picked = pickPalette();
         s.rgb = picked.rgb;
         s.tone = picked.tone;
         s.cool = false;
@@ -2396,7 +2394,7 @@
         s.layer = "dust";
         s.alpha0 = Math.min(1, between(0.42, 0.72) * (0.65 + nearCore * 0.35));
         s.size = between(0.42, 0.95);
-        const picked = pickPalette(true);
+        const picked = pickPalette();
         s.rgb = picked.rgb;
         s.tone = picked.tone;
         s.cool = false;
@@ -2449,7 +2447,7 @@
           s.brightness = between(110, 124);
           s.diamond = true;
         }
-        const picked = pickPalette(s.layer !== "diamond");
+        const picked = pickPalette();
         s.rgb = picked.rgb;
         s.tone = picked.tone;
         s.cool = false;
@@ -2478,7 +2476,7 @@
         s.fromY = s.y;
         s.alpha0 = between(0.03, 0.07);
         s.size = between(0.16, 0.4);
-        const picked = pickPalette(true);
+        const picked = pickPalette();
         s.rgb = picked.rgb;
         s.tone = picked.tone;
         s.cool = false;
