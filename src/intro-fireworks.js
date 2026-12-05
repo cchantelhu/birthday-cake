@@ -2255,7 +2255,7 @@
         return palette[0].rgb.slice();
       }
       const seeds = [];
-      const armCount = mobile ? 1500 : 1980;
+      const armCount = mobile ? 2800 : 3800;
       const leadA0 = between(0.35, 2.1);
       for (let i = 0; i < armCount; i++) {
         const arm = i % BRANCHES;
@@ -2284,29 +2284,41 @@
         s.fromX = s.x;
         s.fromY = s.y;
         const nearCore = 1 - u;
-        const tailFade = Math.max(0.35, 1 - Math.pow(Math.max(0, r / maxR - 0.78) / 0.22, 1.4));
-        s.alpha = (0.28 + nearCore * 0.42 + (1 - u) * 0.12) * tailFade;
+        const tailFade = Math.max(0.55, 1 - Math.pow(Math.max(0, r / maxR - 0.8) / 0.2, 1.35));
+        // Mix: fine stardust / visible stars / larger diamond sparkles along arms.
         const sizeRoll = Math.random();
-        s.size =
-          sizeRoll < 0.7
-            ? between(0.32, 0.85)
-            : sizeRoll < 0.92
-              ? between(0.8, 1.35)
-              : between(1.25, 1.85);
-        const rgb = pickPalette(true, false);
+        let layer = "dust";
+        if (sizeRoll > 0.78) layer = "diamond";
+        else if (sizeRoll > 0.38) layer = "star";
+        s.layer = layer;
+        if (layer === "dust") {
+          s.size = between(0.7, 1.35);
+          s.alpha = (0.48 + nearCore * 0.35) * tailFade;
+          s.brightness = between(88, 102) + nearCore * 10;
+          s.diamond = false;
+        } else if (layer === "star") {
+          s.size = between(1.55, 2.55);
+          s.alpha = (0.72 + nearCore * 0.22) * tailFade;
+          s.brightness = between(96, 112) + nearCore * 12;
+          s.diamond = Math.random() < 0.18;
+        } else {
+          s.size = between(2.2, 3.5);
+          s.alpha = (0.82 + nearCore * 0.16) * tailFade;
+          s.brightness = between(104, 120) + nearCore * 10;
+          s.diamond = true;
+        }
+        const rgb = pickPalette(true, layer === "diamond" && Math.random() < 0.35);
         s.rgb = rgb;
         s.hue = 42;
-        s.brightness = between(86, 102) + nearCore * 12;
         s.depth = between(-0.85, 1);
-        s.diamond = Math.random() < 0.12 + nearCore * 0.28;
         s.flashPhase = between(0, Math.PI * 2);
-        s.flashSharp = between(16, 28);
-        s.alpha0 = s.alpha;
+        s.flashSharp = between(14, 24);
+        s.alpha0 = Math.min(1, s.alpha);
         seeds.push(s);
       }
 
       // Redistribute former inter-arm haze into luminous arm stardust streams.
-      const streamN = mobile ? 640 : 900;
+      const streamN = mobile ? 1200 : 1700;
       for (let i = 0; i < streamN; i++) {
         const arm = i % BRANCHES;
         const u = Math.pow(Math.random(), 0.4);
@@ -2329,21 +2341,22 @@
         s.fromX = s.x;
         s.fromY = s.y;
         const nearCore = 1 - u;
-        s.alpha = between(0.12, 0.34) * (0.55 + nearCore * 0.45);
-        s.size = between(0.18, 0.55);
-        s.rgb = pickPalette(true, Math.random() < 0.04);
+        s.layer = "dust";
+        s.alpha = between(0.4, 0.7) * (0.65 + nearCore * 0.35);
+        s.size = between(0.55, 1.25);
+        s.rgb = pickPalette(true, Math.random() < 0.03);
         s.hue = 43;
-        s.brightness = between(90, 108) + nearCore * 8;
+        s.brightness = between(92, 110) + nearCore * 8;
         s.depth = between(-1, 1);
-        s.diamond = Math.random() < 0.07;
+        s.diamond = Math.random() < 0.05;
         s.flashPhase = between(0, Math.PI * 2);
-        s.flashSharp = between(18, 30);
-        s.alpha0 = s.alpha;
+        s.flashSharp = between(16, 26);
+        s.alpha0 = Math.min(1, s.alpha);
         seeds.push(s);
       }
 
       // Luminous inner spiral detail so the center isn't hollow around the lead.
-      const coreN = mobile ? 220 : 320;
+      const coreN = mobile ? 480 : 700;
       for (let i = 0; i < coreN; i++) {
         const arm = i % BRANCHES;
         const u = Math.pow(Math.random(), 0.55);
@@ -2364,16 +2377,30 @@
         s.join = between(0.0, 0.18);
         s.fromX = s.x;
         s.fromY = s.y;
-        s.alpha = between(0.35, 0.72);
-        s.size = between(0.22, 0.7);
-        s.rgb = pickPalette(true, false);
+        const coreRoll = Math.random();
+        s.layer = coreRoll < 0.55 ? "dust" : coreRoll < 0.85 ? "star" : "diamond";
+        if (s.layer === "dust") {
+          s.size = between(0.75, 1.4);
+          s.alpha = between(0.55, 0.85);
+          s.brightness = between(96, 112);
+          s.diamond = false;
+        } else if (s.layer === "star") {
+          s.size = between(1.6, 2.7);
+          s.alpha = between(0.78, 0.96);
+          s.brightness = between(104, 118);
+          s.diamond = Math.random() < 0.25;
+        } else {
+          s.size = between(2.3, 3.6);
+          s.alpha = between(0.88, 1);
+          s.brightness = between(110, 124);
+          s.diamond = true;
+        }
+        s.rgb = pickPalette(true, s.layer === "diamond");
         s.hue = 42;
-        s.brightness = between(94, 112);
         s.depth = between(-0.4, 1);
-        s.diamond = Math.random() < 0.22;
         s.flashPhase = between(0, Math.PI * 2);
-        s.flashSharp = between(14, 24);
-        s.alpha0 = s.alpha;
+        s.flashSharp = between(12, 22);
+        s.alpha0 = Math.min(1, s.alpha);
         seeds.push(s);
       }
 
@@ -2437,7 +2464,8 @@
       for (const s of skyStars) {
         const j = s.join != null ? s.join : 0;
         if (grow < j) {
-          s.alpha = Math.max(0.02, s.alpha * 0.98);
+          // Waiting to join — hold a faint presence, do not keep decaying away.
+          s.alpha = Math.max(0.06, (s.alpha0 != null ? s.alpha0 : 0.5) * 0.22);
           continue;
         }
         const local = Math.min(1, (grow - j) / 0.28);
@@ -2453,10 +2481,12 @@
           s.x = tx;
           s.y = ty;
         }
-        // Bright arm streams with readable dark lanes between.
-        const baseA = s.alpha0 != null ? s.alpha0 : 0.72;
-        s.alpha = Math.min(1, lerp(0.18, Math.max(0.55, baseA), local));
-        s.tw += dt * 2.2 * (s.twSpeed || 1);
+        // Reach full seeded brightness/opacity; do not dim once spinning.
+        const baseA = s.alpha0 != null ? s.alpha0 : 0.85;
+        s.alpha = Math.min(1, lerp(Math.max(0.45, baseA * 0.7), baseA, easeOutCubic(local)));
+        if (s.brightness0 == null) s.brightness0 = s.brightness != null ? s.brightness : 100;
+        s.brightness = s.brightness0;
+        s.tw += dt * 2.35 * (s.twSpeed || 1);
       }
       // Keep cover — cake stays particle-blacked (no premature silhouette)
       veilAlpha = Math.max(0.78, 1 - grow * 0.12);
@@ -2546,9 +2576,9 @@
         s.r0 = Math.max(10, Number.isFinite(s.r) && s.r > 4 ? s.r : liveR);
         s.r = s.r0;
         // Preserve bright galaxy alphas — never seed from a sub-threshold value
-        s.alpha0 = Math.max(0.1, s.alpha != null ? s.alpha : 0.7);
+        s.alpha0 = Math.max(0.4, s.alpha0 != null ? s.alpha0 : (s.alpha != null ? s.alpha : 0.85));
         s.alpha = s.alpha0;
-        s.brightness0 = Math.max(78, s.brightness != null ? s.brightness : 90);
+        s.brightness0 = Math.max(90, s.brightness != null ? s.brightness : 100);
         s.brightness = s.brightness0;
         // Match galaxy angular rate so motion does not hitch at the boundary
         s.angRate = 0.22 + (s.arm || 0) * 0.04;
@@ -2575,9 +2605,10 @@
         const ang = s.a + galaxySpin * (1 + (s.arm || 0) * 0.035);
         s.x = galaxyCx + Math.cos(ang) * s.r;
         s.y = galaxyCy + Math.sin(ang) * s.r * galaxyAspectY;
-        // Keep arm brightness but do not flood dark lanes.
-        s.alpha = Math.max(0.1, s.alpha0 != null ? s.alpha0 : (s.alpha != null ? s.alpha : 0.7));
-        s.tw += dt * 2.2 * (s.twSpeed || 1);
+        // Stay at seeded brightness through rotation (no dimming on enter hold).
+        s.alpha = Math.min(1, Math.max(0.35, s.alpha0 != null ? s.alpha0 : (s.alpha != null ? s.alpha : 0.85)));
+        if (s.brightness0 != null) s.brightness = s.brightness0;
+        s.tw += dt * 2.35 * (s.twSpeed || 1);
       }
     }
 
@@ -2820,88 +2851,134 @@
     function drawSparklePoint(s) {
       if (!s) return;
       if (!Number.isFinite(s.x) || !Number.isFinite(s.y)) return;
-      const tw = 0.82 + Math.sin(s.tw || 0) * 0.12;
+      const tw = 0.86 + Math.sin(s.tw || 0) * 0.14;
       const depth = s.depth != null ? s.depth : 0;
-      const flashWave = Math.max(0, Math.sin((s.flashPhase || 0) + (s.tw || 0) * 0.78));
-      const flash = Math.pow(flashWave, s.flashSharp || 20);
-      const a = (s.alpha != null ? s.alpha : 1) * tw * (1 + flash * 0.55);
-      if (a < 0.04) return;
-      const depthScale = 1 + depth * 0.16;
-      const size = (s.size || 1.2) * depthScale * (s.isLead ? 1.0 : 0.98) * SCALE;
+      const flashWave = Math.max(0, Math.sin((s.flashPhase || 0) + (s.tw || 0) * 0.82));
+      const flash = Math.pow(flashWave, s.flashSharp || 18);
+      const br = s.brightness != null ? s.brightness : 100;
+      const brN = Math.min(1.35, Math.max(0.55, br / 100));
+      // Brightness must affect visibility — raise floor so particles read as stars.
+      const a = Math.min(1, (s.alpha != null ? s.alpha : 1) * tw * brN * (1 + flash * 0.5));
+      if (a < 0.035) return;
+      const depthScale = 1 + depth * 0.18;
+      // ~2–3× more visible than prior tiny dots (keep lead distinct).
+      const size =
+        (s.size || 1.6) * depthScale * (s.isLead ? 1.0 : 2.35) * SCALE * (0.85 + brN * 0.25);
       const rgb = s.rgb || [255, 217, 138];
-      const lift = flash * 22 + depth * 3;
-      // Keep warm champagne cast; avoid silver wash on non-flash particles.
-      const warmR = Math.min(255, Math.max(rgb[0], 255) * 0.0 + rgb[0] + lift);
-      const warmG = Math.min(255, rgb[1] * 0.96 + lift * 0.75);
-      const warmB = Math.min(210, rgb[2] * 0.72 + lift * 0.35);
-      const rr = flash > 0.7 ? Math.min(255, rgb[0] + lift) : warmR;
-      const gg = flash > 0.7 ? Math.min(255, rgb[1] + lift * 0.9) : warmG;
-      const bb = flash > 0.7 ? Math.min(255, rgb[2] + lift * 0.8) : warmB;
+      const lift = flash * 30 + (brN - 1) * 18 + depth * 4;
+      const warmR = Math.min(255, rgb[0] + lift);
+      const warmG = Math.min(255, rgb[1] * 0.97 + lift * 0.78);
+      const warmB = Math.min(220, rgb[2] * 0.7 + lift * 0.32);
+      const hot = flash > 0.62 || (s.diamond && flash > 0.35);
+      const rr = hot ? Math.min(255, 255) : warmR;
+      const gg = hot ? Math.min(255, 252) : warmG;
+      const bb = hot ? Math.min(255, 245) : warmB;
+      const layer = s.layer || (s.diamond ? "diamond" : size > 3.2 ? "star" : "dust");
       ctx.save();
       ctx.translate(s.x, s.y);
       if (s.isLead) {
-        // Brightest focal diamond — delicate rays, tight warm bloom (not oversized).
-        const arm = 5.6 + tw * 3.4;
-        const thin = 0.58 + tw * 0.24;
-        ctx.globalAlpha = a * 0.18;
-        const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 6.8);
+        const arm = 5.8 + tw * 3.5;
+        const thin = 0.6 + tw * 0.25;
+        ctx.globalAlpha = a * 0.2;
+        const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 7.2);
         glow.addColorStop(0, "rgba(255,247,230,0.95)");
-        glow.addColorStop(0.4, "rgba(255,217,138,0.32)");
+        glow.addColorStop(0.4, "rgba(255,217,138,0.34)");
         glow.addColorStop(1, "rgba(255,217,138,0)");
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(0, 0, 6.8, 0, Math.PI * 2);
+        ctx.arc(0, 0, 7.2, 0, Math.PI * 2);
         ctx.fill();
-        ctx.globalAlpha = a * 0.78;
+        ctx.globalAlpha = a * 0.8;
         ctx.strokeStyle = "rgba(255,255,255,0.98)";
-        ctx.lineWidth = 0.62;
+        ctx.lineWidth = 0.65;
         ctx.beginPath();
         ctx.moveTo(-arm, 0);
         ctx.lineTo(arm, 0);
         ctx.moveTo(0, -arm);
         ctx.lineTo(0, arm);
         ctx.stroke();
-        ctx.globalAlpha = a * 0.32;
+        ctx.globalAlpha = a * 0.34;
         ctx.strokeStyle = "rgba(255,230,176,0.92)";
-        ctx.lineWidth = 0.4;
+        ctx.lineWidth = 0.42;
         ctx.beginPath();
-        ctx.moveTo(-thin * 3.4, -thin * 3.4);
-        ctx.lineTo(thin * 3.4, thin * 3.4);
-        ctx.moveTo(thin * 3.4, -thin * 3.4);
-        ctx.lineTo(-thin * 3.4, thin * 3.4);
+        ctx.moveTo(-thin * 3.5, -thin * 3.5);
+        ctx.lineTo(thin * 3.5, thin * 3.5);
+        ctx.moveTo(thin * 3.5, -thin * 3.5);
+        ctx.lineTo(-thin * 3.5, thin * 3.5);
         ctx.stroke();
         ctx.globalAlpha = a * 0.98;
         ctx.fillStyle = "#FFFFFF";
-        drawDiamond(0, 0, 2.4);
+        drawDiamond(0, 0, 2.45);
         ctx.fill();
         ctx.globalAlpha = Math.min(1, a * 1.12);
         ctx.fillStyle = "#FFF7E6";
         ctx.beginPath();
-        ctx.arc(0, 0, 1.05, 0, Math.PI * 2);
+        ctx.arc(0, 0, 1.1, 0, Math.PI * 2);
         ctx.fill();
-      } else if (s.diamond || flash > 0.55) {
-        // Crisp tiny diamond flash — concentrated, minimal bloom.
-        const g = Math.max(1.6, size * 1.55);
-        ctx.globalAlpha = a * (0.55 + flash * 0.35);
-        ctx.strokeStyle = flash > 0.55 ? "rgba(255,255,255,0.95)" : `rgba(${rr},${gg},${bb},0.92)`;
-        ctx.lineWidth = 0.4;
+      } else if (layer === "diamond" || s.diamond || hot) {
+        // Bright star: sharp white center, delicate rays, small warm glow.
+        const glowR = Math.max(2.8, size * 1.15);
+        ctx.globalAlpha = a * (0.16 + flash * 0.12);
+        const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, glowR);
+        glow.addColorStop(0, "rgba(255,247,230,0.9)");
+        glow.addColorStop(0.45, `rgba(${warmR},${warmG},${warmB},0.28)`);
+        glow.addColorStop(1, "rgba(255,217,138,0)");
+        ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.moveTo(-g, 0);
-        ctx.lineTo(g, 0);
-        ctx.moveTo(0, -g);
-        ctx.lineTo(0, g);
+        ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+        ctx.fill();
+        const ray = Math.max(2.4, size * 1.65);
+        ctx.globalAlpha = a * (0.62 + flash * 0.3);
+        ctx.strokeStyle = "rgba(255,255,255,0.95)";
+        ctx.lineWidth = 0.55;
+        ctx.beginPath();
+        ctx.moveTo(-ray, 0);
+        ctx.lineTo(ray, 0);
+        ctx.moveTo(0, -ray);
+        ctx.lineTo(0, ray);
         ctx.stroke();
-        ctx.globalAlpha = a;
-        ctx.fillStyle = flash > 0.6 ? "#FFFFFF" : `rgba(${rr},${gg},${bb},1)`;
+        ctx.globalAlpha = a * 0.28;
+        ctx.strokeStyle = `rgba(${warmR},${warmG},${warmB},0.9)`;
+        ctx.lineWidth = 0.35;
+        const d = ray * 0.55;
         ctx.beginPath();
-        ctx.arc(0, 0, Math.max(0.55, size * 0.38), 0, Math.PI * 2);
+        ctx.moveTo(-d, -d);
+        ctx.lineTo(d, d);
+        ctx.moveTo(d, -d);
+        ctx.lineTo(-d, d);
+        ctx.stroke();
+        ctx.globalAlpha = Math.min(1, a * 1.05);
+        ctx.fillStyle = "#FFFFFF";
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(0.9, size * 0.42), 0, Math.PI * 2);
         ctx.fill();
-      } else {
-        // Tiny warm star-stream point — no soft cloud bloom.
+      } else if (layer === "star") {
+        // Visible warm star with tiny white core + soft glow.
+        const glowR = Math.max(2.2, size * 1.05);
+        ctx.globalAlpha = a * 0.14;
+        const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, glowR);
+        glow.addColorStop(0, `rgba(${warmR},${warmG},${warmB},0.85)`);
+        glow.addColorStop(1, "rgba(255,217,138,0)");
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+        ctx.fill();
         ctx.globalAlpha = a;
         ctx.fillStyle = `rgba(${rr},${gg},${bb},1)`;
         ctx.beginPath();
-        ctx.arc(0, 0, Math.max(0.45, size * 0.42), 0, Math.PI * 2);
+        ctx.arc(0, 0, Math.max(1.05, size * 0.48), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = Math.min(1, a * 0.95);
+        ctx.fillStyle = "#FFF7E6";
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(0.45, size * 0.2), 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Fine luminous stardust — still clearly visible, warm gold.
+        ctx.globalAlpha = a;
+        ctx.fillStyle = `rgba(${rr},${gg},${bb},1)`;
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(0.85, size * 0.5), 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
