@@ -69,12 +69,13 @@
     ];
 
     // Cake scripts pinned to birthday-cake-v3 / post-PR#48 cache tags.
-    // index bundle bumped for wish-frame viewport centering only (particle design unchanged).
+    // index bundle bumped for wish-frame viewport centering + music handoff.
     const CAKE_SCRIPTS = [
-      "./src/wish-frames.js?v=116",
-      "./assets/index-CZPyPNxJ.js?v=118",
-      "./src/wish-layer.js?v=116",
+      "./src/wish-frames.js?v=117",
+      "./assets/index-CZPyPNxJ.js?v=119",
+      "./src/wish-layer.js?v=117",
     ];
+    const MUSIC_URL = "./audio/happy-birthday-acoustic-guitar.mp3";
 
     /** Variants requested for the intro (Sparkle FIREWORK_VARIANTS subset + spellings). */
     const VARIANTS = [
@@ -563,6 +564,11 @@
     let whistleBuf = null;
     let boomBufs = [];
     let sfxLoading = false;
+    // Acoustic guitar: preload early; cue at heart/first sentence (not cake load).
+    let musicEl = null;
+    let musicCueStarted = false;
+    let musicWanted = true;
+    let musicListenersBound = false;
 
     function ensureAudio() {
       if (audioCtx) return audioCtx;
@@ -578,6 +584,143 @@
       const data = sharedNoise.getChannelData(0);
       for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
       return audioCtx;
+    }
+
+    function musicSrcMatches(el, url) {
+      if (!el) return false;
+      const cur = el.currentSrc || el.src || "";
+      if (!cur) return false;
+      try {
+        return new URL(cur, location.href).pathname.endsWith(
+          new URL(url, location.href).pathname
+        );
+      } catch (_) {
+        return String(cur).indexOf("happy-birthday-acoustic-guitar") !== -1;
+      }
+    }
+
+    let musicBlobUrl = null;
+    let musicFetchStarted = false;
+
+    function ensureMusicEl() {
+      if (musicEl) return musicEl;
+      if (window.__birthdayAudio instanceof HTMLAudioElement) {
+        musicEl = window.__birthdayAudio;
+      } else {
+        musicEl = new Audio();
+        musicEl.crossOrigin = "anonymous";
+        musicEl.loop = true;
+        musicEl.preload = "auto";
+        window.__birthdayAudio = musicEl;
+      }
+      musicEl.loop = true;
+      musicEl.preload = "auto";
+      // Prefer blob URL (seamless loop without Range); fall back to file URL.
+      const preferred = musicBlobUrl || MUSIC_URL;
+      if (!musicSrcMatches(musicEl, preferred) && !musicSrcMatches(musicEl, MUSIC_URL)) {
+        musicEl.src = preferred;
+        try {
+          musicEl.load();
+        } catch (_) {}
+      }
+      window.__birthdayAudio = musicEl;
+      return musicEl;
+    }
+
+    function preloadMusic() {
+      try {
+        ensureMusicEl();
+      } catch (_) {}
+      if (musicFetchStarted || musicBlobUrl) return;
+      musicFetchStarted = true;
+      fetch(MUSIC_URL)
+        .then((r) => {
+          if (!r.ok) throw new Error("music fetch");
+          return r.blob();
+        })
+        .then((blob) => {
+          musicBlobUrl = URL.createObjectURL(blob);
+          window.__birthdayMusicBlob = musicBlobUrl;
+          const el = ensureMusicEl();
+          const wasPlaying = el && !el.paused;
+          const t = el ? el.currentTime : 0;
+          // Only swap to blob before playback starts — avoids audible restart.
+          if (el && el.paused && t < 0.05) {
+            el.src = musicBlobUrl;
+            try {
+              el.load();
+            } catch (_) {}
+            if (musicCueStarted && musicWanted) tryPlayMusic();
+          } else if (el && wasPlaying) {
+            // Keep streaming file URL; blob retained for a future cold load.
+            window.__birthdayMusicBlob = musicBlobUrl;
+          } else if (el && !wasPlaying) {
+            el.src = musicBlobUrl;
+            try {
+              el.load();
+            } catch (_) {}
+          }
+        })
+        .catch(() => {
+          musicFetchStarted = false;
+        });
+    }
+
+    function tryPlayMusic() {
+      if (!musicWanted || !musicCueStarted) return;
+      const el = ensureMusicEl();
+      if (!el) return;
+      window.__birthdayMusicWanted = true;
+      if (!el.paused && !el.ended) {
+        window.__birthdayMusicPlaying = true;
+        return;
+      }
+      const p = el.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          window.__birthdayMusicPlaying = true;
+        }).catch(() => {
+          window.__birthdayMusicPlaying = false;
+        });
+      }
+    }
+
+    /** Guitar starts with heart draw + first pact sentence — not cake bundle load. */
+    function cueMusicAtHeart() {
+      if (musicCueStarted) return;
+      musicCueStarted = true;
+      musicWanted = true;
+      window.__birthdayMusicCued = true;
+      window.__birthdayMusicWanted = true;
+      unlockAudio();
+      tryPlayMusic();
+    }
+
+    function resumeMusicIfNeeded() {
+      if (!musicWanted || !musicCueStarted) return;
+      if (document.hidden) return;
+      if (audioCtx && audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      tryPlayMusic();
+    }
+
+    function bindMusicRecovery() {
+      if (musicListenersBound) return;
+      musicListenersBound = true;
+      const onGesture = () => {
+        unlockAudio();
+        resumeMusicIfNeeded();
+      };
+      document.addEventListener("pointerdown", onGesture);
+      document.addEventListener("keydown", onGesture);
+      document.addEventListener("visibilitychange", resumeMusicIfNeeded);
+      window.__introMusicCleanup = () => {
+        document.removeEventListener("pointerdown", onGesture);
+        document.removeEventListener("keydown", onGesture);
+        document.removeEventListener("visibilitychange", resumeMusicIfNeeded);
+        musicListenersBound = false;
+      };
     }
 
     function decodeSfx(url) {
@@ -621,6 +764,8 @@
       if (ac.state === "suspended") ac.resume().catch(() => {});
       audioUnlocked = true;
       preloadSfx();
+      preloadMusic();
+      resumeMusicIfNeeded();
     }
 
     function playBuffer(buf, gainValue, rate) {
@@ -1774,13 +1919,27 @@
       if (cakeScriptsInjected) return;
       cakeScriptsInjected = true;
       window.__BIRTHDAY_INTRO_DONE = true;
-      for (const src of CAKE_SCRIPTS) {
+      const inject = (src) => {
         const s = document.createElement("script");
         s.type = "module";
         if (src.includes("index-CZPyPNxJ")) s.crossOrigin = "anonymous";
         s.src = src;
         document.body.appendChild(s);
-      }
+        return s;
+      };
+      // wish-frames must evaluate before the cake bundle reads __birthdayWishFrames.
+      const wishSrc = CAKE_SCRIPTS[0];
+      const rest = CAKE_SCRIPTS.slice(1);
+      let restStarted = false;
+      const startRest = () => {
+        if (restStarted) return;
+        restStarted = true;
+        for (const src of rest) inject(src);
+      };
+      const wish = inject(wishSrc);
+      wish.addEventListener("load", startRest);
+      wish.addEventListener("error", startRest);
+      window.setTimeout(startRest, 4000);
     }
 
     /** Prep real cake behind the gate early; keep HUD hidden until handoff. */
@@ -3272,6 +3431,7 @@
 
     function finishHandoff(reason) {
       if (finished || phase === "leaving") return;
+      if (!musicCueStarted) cueMusicAtHeart();
       try {
         window.__introHandoffReason = reason || phase || "unknown";
       } catch (_) {}
@@ -3301,6 +3461,13 @@
         revealControls();
         root.remove();
         window.__BIRTHDAY_INTRO_DONE = true;
+        // Cake AudioPlayer owns recovery after handoff; drop intro gesture hooks.
+        if (typeof window.__introMusicCleanup === "function") {
+          try {
+            window.__introMusicCleanup();
+          } catch (_) {}
+          window.__introMusicCleanup = null;
+        }
       };
       // Ensure cake is running under us
       if (!cakeScriptsInjected) prepCakeEarly();
@@ -3309,6 +3476,7 @@
 
     function leaveToCake() {
       if (finished) return;
+      if (!musicCueStarted) cueMusicAtHeart();
       prepCakeEarly();
       finishHandoff("skip");
     }
@@ -3356,6 +3524,8 @@
       handoffWatch = Date.now();
       lastPhaseChangeAt = Date.now();
       lastPhaseSeen = "words";
+      // Guitar cues with heart + first sentence (before cake bundle load).
+      cueMusicAtHeart();
       // Start cake after the first line is on screen (keeps lead-star motion alive)
       window.setTimeout(() => {
         if (!finished && (phase === "words" || phase === "galaxy" || phase === "settle")) {
@@ -3989,9 +4159,13 @@
     });
 
     unlockAudio();
+    preloadMusic();
+    bindMusicRecovery();
 
     if (reduce) {
-      prepCakeEarly();
+      // Reduced-motion still needs the animation loop for words→galaxy→handoff.
+      // Do not prep cake before beginExit — music must cue at heart, not cake load.
+      raf = requestAnimationFrame(loop);
       window.setTimeout(beginExit, 800);
     } else {
       const openCount = Math.min(4, VARIANTS.length);
