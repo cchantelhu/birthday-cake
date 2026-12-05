@@ -2236,6 +2236,7 @@
 
       // Immersive elliptical spiral (~80–85% desktop width); arm streams only —
       // almost no inter-arm haze so dark lanes stay readable (no squared silhouette).
+      // Stars birth at the lead and expand outward — never preview a frozen full spiral.
       const BRANCHES = 4;
       const mobile = W < 520;
       // Independent H/V scale for immersive depth across viewports.
@@ -2244,27 +2245,45 @@
       galaxyAspectY = ry / Math.max(1, rx);
       const Rmax = rx;
       // Slight arm asymmetry: length + thickness vary; tails fade past armLen.
+      // Modest thicken vs prior for fuller arms/tails while keeping dark lanes.
       const armLen = [0.94, 1.0, 0.84, 0.97];
-      const armThick = [1.02, 1.18, 0.86, 1.08];
+      const armThick = [1.14, 1.32, 0.96, 1.2];
+      // Silver–champagne mix: cool silvery whites + champagne/ivory — not a yellow galaxy.
       const palette = [
-        { rgb: [255, 217, 138], w: 0.52 }, // champagne gold #FFD98A
-        { rgb: [255, 230, 176], w: 0.3 }, // soft golden ivory #FFE6B0
-        { rgb: [255, 247, 230], w: 0.15 }, // warm white #FFF7E6
-        { rgb: [255, 255, 255], w: 0.03 }, // diamond white #FFFFFF (rare)
+        { rgb: [236, 242, 252], w: 0.26 }, // cool silver #ECF2FC
+        { rgb: [255, 255, 255], w: 0.12 }, // diamond white
+        { rgb: [255, 247, 230], w: 0.2 }, // warm ivory #FFF7E6
+        { rgb: [255, 230, 176], w: 0.24 }, // soft ivory #FFE6B0
+        { rgb: [255, 217, 138], w: 0.18 }, // champagne gold #FFD98A (subtle)
       ];
-      function pickPalette(preferGold, allowWhite) {
+      function isCoolRgb(rgb) {
+        return rgb && rgb[2] >= rgb[1] * 0.92 && rgb[1] >= rgb[0] * 0.88;
+      }
+      function pickPalette(preferWarm, allowWhite) {
         let roll = Math.random();
-        if (preferGold) roll *= 0.55;
+        // Soft warm lean — still leaves room for cool silver (~first 0.18 of CDF).
+        if (preferWarm) roll = 0.12 + roll * 0.88;
         let acc = 0;
         for (const p of palette) {
           if (!allowWhite && p.rgb[0] === 255 && p.rgb[1] === 255 && p.rgb[2] === 255) continue;
           acc += p.w;
           if (roll <= acc) return p.rgb.slice();
         }
-        return palette[0].rgb.slice();
+        return palette[2].rgb.slice();
+      }
+      /** Birth near the parked lead — organic expand; invisible until motion starts. */
+      function birthAtLead(s, a) {
+        const birthR = between(0, Math.max(2.5, Rmax * 0.018));
+        const birthA = a + between(-0.55, 0.55);
+        s.fromX = galaxyCx + Math.cos(birthA) * birthR;
+        s.fromY = galaxyCy + Math.sin(birthA) * birthR * galaxyAspectY;
+        s.x = s.fromX;
+        s.y = s.fromY;
+        s.alpha = 0;
       }
       const seeds = [];
-      const armCount = mobile ? 2800 : 3800;
+      // Modest density bump (~10–15%) for slightly fuller spiral + stardust depth.
+      const armCount = mobile ? 3100 : 4200;
       const leadA0 = between(0.35, 2.1);
       for (let i = 0; i < armCount; i++) {
         const arm = i % BRANCHES;
@@ -2275,147 +2294,143 @@
         const tail = Math.pow(Math.random(), 1.55);
         const r = lerp(Rmax * 0.012, maxR * (0.84 + 0.16 * tail), u);
         const twist = 3.05 + arm * 0.04;
-        const armWidth = (0.012 + u * 0.07) * armThick[arm];
+        const armWidth = (0.014 + u * 0.082) * armThick[arm];
         const a =
           leadA0 +
           (arm / BRANCHES) * Math.PI * 2 +
           Math.log(1 + (r / Rmax) * 7.2) * twist +
           between(-armWidth, armWidth);
         const br = r * (0.96 + between(-0.03, 0.05));
-        const s = makeCakeStyleStar(
-          galaxyCx + Math.cos(a) * br,
-          galaxyCy + Math.sin(a) * br * galaxyAspectY
-        );
+        const s = makeCakeStyleStar(galaxyCx, galaxyCy);
         s.arm = arm;
         s.r = br;
         s.a = a;
-        s.join = arm === 0 ? u * 0.12 : 0.03 + u * 0.55 + arm * 0.01;
-        s.fromX = s.x;
-        s.fromY = s.y;
+        // Radius-biased join: core first, arms unfurl outward from the lead.
+        s.join = Math.min(0.72, (br / Math.max(1, Rmax)) * 0.62 + arm * 0.012 + between(0, 0.04));
+        birthAtLead(s, a);
         const nearCore = 1 - u;
         const tailFade = Math.max(0.55, 1 - Math.pow(Math.max(0, r / maxR - 0.8) / 0.2, 1.35));
         // Mix: fine stardust / visible stars / larger diamond sparkles along arms.
         const sizeRoll = Math.random();
         let layer = "dust";
-        if (sizeRoll > 0.78) layer = "diamond";
-        else if (sizeRoll > 0.38) layer = "star";
+        if (sizeRoll > 0.76) layer = "diamond";
+        else if (sizeRoll > 0.36) layer = "star";
         s.layer = layer;
         if (layer === "dust") {
-          s.size = between(0.55, 1.05);
-          s.alpha = (0.5 + nearCore * 0.35) * tailFade;
-          s.brightness = between(88, 102) + nearCore * 10;
+          s.size = between(0.5, 1.0);
+          s.alpha0 = Math.min(1, (0.48 + nearCore * 0.35) * tailFade);
+          s.brightness = between(90, 104) + nearCore * 10;
           s.diamond = false;
           s.flashSharp = between(18, 28);
         } else if (layer === "star") {
           s.size = between(1.05, 1.85);
-          s.alpha = (0.74 + nearCore * 0.22) * tailFade;
+          s.alpha0 = Math.min(1, (0.74 + nearCore * 0.22) * tailFade);
           s.brightness = between(96, 112) + nearCore * 12;
-          s.diamond = Math.random() < 0.18;
+          s.diamond = Math.random() < 0.2;
           s.flashSharp = between(16, 26);
         } else {
           s.size = between(1.45, 2.35);
-          s.alpha = (0.84 + nearCore * 0.16) * tailFade;
-          s.brightness = between(104, 120) + nearCore * 10;
+          s.alpha0 = Math.min(1, (0.84 + nearCore * 0.16) * tailFade);
+          s.brightness = between(104, 122) + nearCore * 10;
           s.diamond = true;
-          s.flashSharp = between(20, 36); // rarer, sharper diamond flashes
+          s.flashSharp = between(22, 40); // rarer, sharper diamond flashes
         }
-        const rgb = pickPalette(true, layer === "diamond" && Math.random() < 0.35);
+        // Arms: cool silver accents + champagne/ivory; diamonds favor white centers.
+        const rgb = pickPalette(
+          layer === "dust" ? Math.random() < 0.62 : Math.random() < 0.7,
+          layer === "diamond" || Math.random() < 0.32
+        );
         s.rgb = rgb;
-        s.hue = 42;
+        s.cool = isCoolRgb(rgb);
+        s.hue = s.cool ? 210 : 42;
         s.depth = between(-0.85, 1);
         s.flashPhase = between(0, Math.PI * 2);
         if (s.flashSharp == null) s.flashSharp = between(16, 26);
-        s.alpha0 = Math.min(1, s.alpha);
+        s.alpha = 0;
         seeds.push(s);
       }
 
-      // Redistribute former inter-arm haze into luminous arm stardust streams.
-      const streamN = mobile ? 1200 : 1700;
+      // Luminous arm stardust streams (fine crystalline dust between brighter points).
+      const streamN = mobile ? 1450 : 2050;
       for (let i = 0; i < streamN; i++) {
         const arm = i % BRANCHES;
         const u = Math.pow(Math.random(), 0.4);
         const maxR = Rmax * armLen[arm];
         const r = lerp(Rmax * 0.02, maxR * 0.98, u);
-        const armWidth = (0.008 + u * 0.04) * armThick[arm];
+        const armWidth = (0.01 + u * 0.048) * armThick[arm];
         const a =
           leadA0 +
           (arm / BRANCHES) * Math.PI * 2 +
           Math.log(1 + (r / Rmax) * 7.0) * (3.0 + arm * 0.035) +
           between(-armWidth, armWidth);
-        const s = makeCakeStyleStar(
-          galaxyCx + Math.cos(a) * r,
-          galaxyCy + Math.sin(a) * r * galaxyAspectY
-        );
+        const s = makeCakeStyleStar(galaxyCx, galaxyCy);
         s.arm = arm;
         s.r = r;
         s.a = a;
-        s.join = between(0.02, 0.4);
-        s.fromX = s.x;
-        s.fromY = s.y;
+        s.join = Math.min(0.7, (r / Math.max(1, Rmax)) * 0.58 + between(0.02, 0.08));
+        birthAtLead(s, a);
         const nearCore = 1 - u;
         s.layer = "dust";
-        s.alpha = between(0.42, 0.72) * (0.65 + nearCore * 0.35);
-        s.size = between(0.45, 0.95);
-        s.rgb = pickPalette(true, Math.random() < 0.03);
-        s.hue = 43;
+        s.alpha0 = Math.min(1, between(0.4, 0.7) * (0.65 + nearCore * 0.35));
+        s.size = between(0.42, 0.92);
+        s.rgb = pickPalette(Math.random() < 0.55, Math.random() < 0.12);
+        s.cool = isCoolRgb(s.rgb);
+        s.hue = s.cool ? 205 : 43;
         s.brightness = between(92, 110) + nearCore * 8;
         s.depth = between(-1, 1);
-        s.diamond = Math.random() < 0.05;
+        s.diamond = Math.random() < 0.06;
         s.flashPhase = between(0, Math.PI * 2);
         s.flashSharp = between(18, 30);
-        s.alpha0 = Math.min(1, s.alpha);
+        s.alpha = 0;
         seeds.push(s);
       }
 
       // Luminous inner spiral detail so the center isn't hollow around the lead.
-      const coreN = mobile ? 480 : 700;
+      const coreN = mobile ? 540 : 800;
       for (let i = 0; i < coreN; i++) {
         const arm = i % BRANCHES;
         const u = Math.pow(Math.random(), 0.55);
         const r = lerp(Rmax * 0.01, Rmax * 0.28, u);
-        const armWidth = (0.01 + (1 - u) * 0.05) * armThick[arm];
+        const armWidth = (0.012 + (1 - u) * 0.055) * armThick[arm];
         const a =
           leadA0 +
           (arm / BRANCHES) * Math.PI * 2 +
           Math.log(1 + (r / Math.max(1, Rmax * 0.28)) * 4.2) * 2.4 +
           between(-armWidth, armWidth);
-        const s = makeCakeStyleStar(
-          galaxyCx + Math.cos(a) * r,
-          galaxyCy + Math.sin(a) * r * galaxyAspectY
-        );
+        const s = makeCakeStyleStar(galaxyCx, galaxyCy);
         s.arm = arm;
         s.r = r;
         s.a = a;
-        s.join = between(0.0, 0.18);
-        s.fromX = s.x;
-        s.fromY = s.y;
+        s.join = between(0.0, 0.12);
+        birthAtLead(s, a);
         const coreRoll = Math.random();
-        s.layer = coreRoll < 0.55 ? "dust" : coreRoll < 0.85 ? "star" : "diamond";
+        s.layer = coreRoll < 0.52 ? "dust" : coreRoll < 0.82 ? "star" : "diamond";
         if (s.layer === "dust") {
           s.size = between(0.55, 1.05);
-          s.alpha = between(0.58, 0.88);
+          s.alpha0 = between(0.58, 0.88);
           s.brightness = between(96, 112);
           s.diamond = false;
           s.flashSharp = between(18, 28);
         } else if (s.layer === "star") {
           s.size = between(1.1, 1.9);
-          s.alpha = between(0.8, 0.98);
+          s.alpha0 = between(0.8, 0.98);
           s.brightness = between(104, 118);
-          s.diamond = Math.random() < 0.25;
+          s.diamond = Math.random() < 0.28;
           s.flashSharp = between(16, 28);
         } else {
           s.size = between(1.5, 2.4);
-          s.alpha = between(0.9, 1);
+          s.alpha0 = between(0.9, 1);
           s.brightness = between(110, 124);
           s.diamond = true;
-          s.flashSharp = between(22, 38);
+          s.flashSharp = between(24, 42);
         }
-        s.rgb = pickPalette(true, s.layer === "diamond");
-        s.hue = 42;
+        s.rgb = pickPalette(s.layer !== "diamond" || Math.random() < 0.4, true);
+        s.cool = isCoolRgb(s.rgb);
+        s.hue = s.cool ? 215 : 42;
         s.depth = between(-0.4, 1);
         s.flashPhase = between(0, Math.PI * 2);
         if (s.flashSharp == null) s.flashSharp = between(16, 26);
-        s.alpha0 = Math.min(1, s.alpha);
+        s.alpha = 0;
         seeds.push(s);
       }
 
@@ -2425,26 +2440,23 @@
         const u = Math.pow(Math.random(), 0.7);
         const r = lerp(Rmax * 0.12, Rmax * 0.72, u);
         const a = Math.random() * Math.PI * 2;
-        const s = makeCakeStyleStar(
-          galaxyCx + Math.cos(a) * r * between(0.85, 1),
-          galaxyCy + Math.sin(a) * r * galaxyAspectY * between(0.85, 1)
-        );
+        const s = makeCakeStyleStar(galaxyCx, galaxyCy);
         s.arm = i % BRANCHES;
         s.r = r;
         s.a = a;
-        s.join = 0.15 + u * 0.5;
-        s.fromX = s.x;
-        s.fromY = s.y;
-        s.alpha = between(0.03, 0.07);
+        s.join = 0.18 + u * 0.5;
+        birthAtLead(s, a);
+        s.alpha0 = between(0.03, 0.07);
         s.size = between(0.16, 0.4);
-        s.rgb = pickPalette(true, false);
-        s.hue = 42;
+        s.rgb = pickPalette(false, false);
+        s.cool = isCoolRgb(s.rgb);
+        s.hue = s.cool ? 200 : 42;
         s.brightness = between(72, 88);
         s.depth = between(-1, 0.4);
         s.diamond = false;
         s.flashPhase = between(0, Math.PI * 2);
         s.flashSharp = 24;
-        s.alpha0 = s.alpha;
+        s.alpha = 0;
         seeds.push(s);
       }
 
@@ -2474,31 +2486,29 @@
         lastGalaxyNow > 0 ? Math.min(0.08, Math.max(0.008, (tnow - lastGalaxyNow) / 1000)) : 0.016;
       lastGalaxyNow = tnow;
       galaxySpin += dt * 0.58;
-      const POW = 0.72;
       if (leadStar) updateLeadAlongPath(dt);
       for (const s of skyStars) {
         const j = s.join != null ? s.join : 0;
         if (grow < j) {
-          // Waiting to join — hold a faint presence, do not keep decaying away.
-          s.alpha = Math.max(0.06, (s.alpha0 != null ? s.alpha0 : 0.5) * 0.22);
+          // Invisible until birth — no faint frozen full-spiral ghost.
+          s.alpha = 0;
+          s.x = s.fromX != null ? s.fromX : galaxyCx;
+          s.y = s.fromY != null ? s.fromY : galaxyCy;
           continue;
         }
-        const local = Math.min(1, (grow - j) / 0.28);
-        s.a += dt * (0.22 + s.arm * 0.04);
-        const rr = s.r * Math.pow(0.92 + 0.08 * local, POW);
-        const ang = s.a + galaxySpin * (1 + s.arm * 0.035);
-        const tx = galaxyCx + Math.cos(ang) * rr;
-        const ty = galaxyCy + Math.sin(ang) * rr * galaxyAspectY;
-        if (local < 1) {
-          s.x = lerp(s.fromX != null ? s.fromX : s.x, tx, easeOutCubic(local));
-          s.y = lerp(s.fromY != null ? s.fromY : s.y, ty, easeOutCubic(local));
-        } else {
-          s.x = tx;
-          s.y = ty;
-        }
-        // Reach full seeded brightness/opacity; do not dim once spinning.
+        // Finish expand by grow=1 so outer arms still reach full radius.
+        const span = Math.max(0.22, 1 - j);
+        const local = Math.min(1, (grow - j) / span);
+        const expand = easeOutCubic(local);
+        // Already moving when visible: spin + expand radius from the lead.
+        s.a += dt * (0.22 + (s.arm || 0) * 0.04);
+        const rr = (s.r || 0) * expand;
+        const ang = s.a + galaxySpin * (1 + (s.arm || 0) * 0.035);
+        s.x = galaxyCx + Math.cos(ang) * rr;
+        s.y = galaxyCy + Math.sin(ang) * rr * galaxyAspectY;
+        // Fade in with motion — never preview parked final seats.
         const baseA = s.alpha0 != null ? s.alpha0 : 0.85;
-        s.alpha = Math.min(1, lerp(Math.max(0.45, baseA * 0.7), baseA, easeOutCubic(local)));
+        s.alpha = Math.min(1, baseA * Math.min(1, expand * 1.08));
         if (s.brightness0 == null) s.brightness0 = s.brightness != null ? s.brightness : 100;
         s.brightness = s.brightness0;
         s.tw += dt * 2.35 * (s.twSpeed || 1);
@@ -2991,14 +3001,20 @@
       const size =
         (s.size || 1.6) * depthScale * (s.isLead ? 1.0 : 1.12) * SCALE * (0.9 + brN * 0.18);
       const rgb = s.rgb || [255, 217, 138];
+      const cool =
+        s.cool === true || (rgb[2] >= rgb[1] * 0.92 && rgb[1] >= rgb[0] * 0.88);
       const lift = flash * 34 + (brN - 1) * 16 + depth * 3;
-      const warmR = Math.min(255, rgb[0] + lift);
-      const warmG = Math.min(255, rgb[1] * 0.97 + lift * 0.78);
-      const warmB = Math.min(220, rgb[2] * 0.7 + lift * 0.32);
+      // Preserve cool silver blues; champagne keeps warmer lift without crushing B.
+      const warmR = Math.min(255, rgb[0] + lift * (cool ? 0.55 : 1));
+      const warmG = Math.min(255, rgb[1] * (cool ? 1 : 0.97) + lift * (cool ? 0.55 : 0.78));
+      const warmB = cool
+        ? Math.min(255, rgb[2] + lift * 0.45)
+        : Math.min(235, rgb[2] * 0.82 + lift * 0.4);
       const hot = flash > 0.55 || (s.diamond && flash > 0.28);
       const rr = hot ? 255 : warmR;
-      const gg = hot ? 252 : warmG;
-      const bb = hot ? 245 : warmB;
+      const gg = hot ? (cool ? 252 : 250) : warmG;
+      const bb = hot ? (cool ? 255 : 245) : warmB;
+      const rayTint = cool ? [236, 242, 252] : [255, 217, 138];
       const layer = s.layer || (s.diamond ? "diamond" : size > 2.4 ? "star" : "dust");
       ctx.save();
       ctx.translate(s.x, s.y);
@@ -3007,13 +3023,13 @@
         // Tiny concentrated glow only (cut soft radial wash).
         ctx.globalAlpha = a * 0.07;
         const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 3.2);
-        glow.addColorStop(0, "rgba(255,247,230,0.9)");
-        glow.addColorStop(1, "rgba(255,217,138,0)");
+        glow.addColorStop(0, "rgba(255,255,255,0.92)");
+        glow.addColorStop(1, "rgba(236,242,252,0)");
         ctx.fillStyle = glow;
         ctx.beginPath();
         ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
         ctx.fill();
-        drawCrystallineRays(arm, a, [warmR, warmG, warmB], Math.max(0.55, flash));
+        drawCrystallineRays(arm, a, [255, 247, 230], Math.max(0.55, flash));
         ctx.globalAlpha = Math.min(1, a * 1.05);
         ctx.fillStyle = "#FFFFFF";
         drawDiamond(0, 0, 1.85 + (s.size || 2.35) * 0.12);
@@ -3028,29 +3044,29 @@
         const coreR = Math.max(0.5, size * 0.2);
         const ray = Math.max(2.4, size * 1.55) * (0.9 + flash * 0.65);
         if (flash > 0.35) {
-          ctx.globalAlpha = a * (0.035 + flash * 0.05);
-          const glowR = Math.max(1.2, coreR * 2.1);
+          ctx.globalAlpha = a * (0.03 + flash * 0.04);
+          const glowR = Math.max(1.1, coreR * 1.85);
           const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, glowR);
-          glow.addColorStop(0, "rgba(255,247,230,0.8)");
-          glow.addColorStop(1, "rgba(255,217,138,0)");
+          glow.addColorStop(0, cool ? "rgba(255,255,255,0.85)" : "rgba(255,247,230,0.8)");
+          glow.addColorStop(1, cool ? "rgba(236,242,252,0)" : "rgba(255,217,138,0)");
           ctx.fillStyle = glow;
           ctx.beginPath();
           ctx.arc(0, 0, glowR, 0, Math.PI * 2);
           ctx.fill();
         }
-        drawCrystallineRays(ray, a, [255, 217, 138], Math.max(0.35, flash));
+        drawCrystallineRays(ray, a, rayTint, Math.max(0.35, flash));
         ctx.globalAlpha = Math.min(1, a * (1.05 + flash * 0.2));
-        ctx.fillStyle = hot ? "#FFFFFF" : "#FFF7E6";
+        ctx.fillStyle = hot || cool ? "#FFFFFF" : "#FFF7E6";
         ctx.beginPath();
         ctx.arc(0, 0, coreR, 0, Math.PI * 2);
         ctx.fill();
       } else if (layer === "star") {
-        // Small concentrated star — champagne core + fine micro-rays.
+        // Small concentrated star — silver or champagne core + fine micro-rays.
         const coreR = Math.max(0.48, size * 0.24);
         drawCrystallineRays(
           Math.max(1.5, size * 0.9) * (0.75 + flash * 0.4),
           a * (0.55 + flash * 0.35),
-          [255, 217, 138],
+          rayTint,
           Math.max(0.2, flash)
         );
         ctx.globalAlpha = a;
@@ -3059,12 +3075,12 @@
         ctx.arc(0, 0, coreR, 0, Math.PI * 2);
         ctx.fill();
         ctx.globalAlpha = Math.min(1, a * 0.95);
-        ctx.fillStyle = "#FFE6B0";
+        ctx.fillStyle = cool ? "#F4F7FC" : "#FFE6B0";
         ctx.beginPath();
         ctx.arc(0, 0, Math.max(0.25, coreR * 0.42), 0, Math.PI * 2);
         ctx.fill();
       } else {
-        // Fine stardust — sharp champagne points, not soft bokeh discs.
+        // Fine stardust — sharp crystalline points, not soft bokeh discs.
         ctx.globalAlpha = a;
         ctx.fillStyle = `rgba(${rr},${gg},${bb},1)`;
         ctx.beginPath();
