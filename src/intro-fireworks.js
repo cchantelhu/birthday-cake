@@ -71,9 +71,9 @@
     // Cake scripts pinned to birthday-cake-v3 / post-PR#48 cache tags.
     // index bundle: exact world-pose wish focus + mobile focus scale / camera.
     const CAKE_SCRIPTS = [
-      "./src/wish-frames.js?v=118",
-      "./assets/index-CZPyPNxJ.js?v=121",
-      "./src/wish-layer.js?v=118",
+      "./src/wish-frames.js?v=119",
+      "./assets/index-CZPyPNxJ.js?v=128",
+      "./src/wish-layer.js?v=119",
     ];
     const MUSIC_URL = "./audio/happy-birthday-acoustic-guitar.mp3";
 
