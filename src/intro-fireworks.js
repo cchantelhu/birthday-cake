@@ -2261,7 +2261,8 @@
       }
       function pickPalette(preferWarm, allowWhite) {
         let roll = Math.random();
-        if (preferWarm) roll = 0.28 + roll * 0.72; // lean ivory/champagne, keep silver present
+        // Soft warm lean — still leaves room for cool silver (~first 0.18 of CDF).
+        if (preferWarm) roll = 0.12 + roll * 0.88;
         let acc = 0;
         for (const p of palette) {
           if (!allowWhite && p.rgb[0] === 255 && p.rgb[1] === 255 && p.rgb[2] === 255) continue;
@@ -2334,10 +2335,10 @@
           s.diamond = true;
           s.flashSharp = between(22, 40); // rarer, sharper diamond flashes
         }
-        // Arms: silver accents + champagne/ivory; diamonds get more cool white.
+        // Arms: cool silver accents + champagne/ivory; diamonds favor white centers.
         const rgb = pickPalette(
-          layer !== "diamond" || Math.random() < 0.55,
-          layer === "diamond" || Math.random() < 0.28
+          layer === "dust" ? Math.random() < 0.62 : Math.random() < 0.7,
+          layer === "diamond" || Math.random() < 0.32
         );
         s.rgb = rgb;
         s.cool = isCoolRgb(rgb);
