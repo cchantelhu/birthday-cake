@@ -69,10 +69,10 @@
     ];
 
     // Cake scripts pinned to birthday-cake-v3 / post-PR#48 cache tags.
-    // index bundle: exact world-pose wish focus + mobile focus scale / camera.
+    // index bundle: PR#74 cake-parent lerp focus restored + mobile focus scale; tiny left nudge.
     const CAKE_SCRIPTS = [
       "./src/wish-frames.js?v=119",
-      "./assets/index-CZPyPNxJ.js?v=128",
+      "./assets/index-CZPyPNxJ.js?v=129",
       "./src/wish-layer.js?v=119",
     ];
     const MUSIC_URL = "./audio/happy-birthday-acoustic-guitar.mp3";
