@@ -69,10 +69,10 @@
     ];
 
     // Cake scripts pinned to birthday-cake-v3 / post-PR#48 cache tags.
-    // index bundle bumped for wish-frame viewport centering + music handoff.
+    // index bundle bumped for world-space selected wish-frame focus (vs rotating parent).
     const CAKE_SCRIPTS = [
       "./src/wish-frames.js?v=117",
-      "./assets/index-CZPyPNxJ.js?v=119",
+      "./assets/index-CZPyPNxJ.js?v=120",
       "./src/wish-layer.js?v=117",
     ];
     const MUSIC_URL = "./audio/happy-birthday-acoustic-guitar.mp3";
@@ -360,13 +360,6 @@
       header.style.paddingTop = "0px";
       lineEl.style.marginTop = Math.round(dy) + "px";
     }
-
-    const skip = document.createElement("button");
-    skip.type = "button";
-    skip.textContent = "Skip ›";
-    skip.style.cssText =
-      "position:absolute;top:1rem;right:1rem;z-index:10;padding:0.4rem 0.9rem;border-radius:999px;border:1px solid rgba(253,230,138,0.25);background:rgba(0,0,0,0.5);color:rgba(253,230,138,0.8);font-size:12px;letter-spacing:0.2em;font-family:'Noto Serif SC',serif;cursor:pointer;backdrop-filter:blur(8px);";
-    root.appendChild(skip);
 
     document.body.appendChild(root);
 
@@ -3474,13 +3467,6 @@
       requestAnimationFrame(fadeStars);
     }
 
-    function leaveToCake() {
-      if (finished) return;
-      if (!musicCueStarted) cueMusicAtHeart();
-      prepCakeEarly();
-      finishHandoff("skip");
-    }
-
     function setPhase(next) {
       phase = next;
       phaseStart = performance.now();
@@ -3655,8 +3641,8 @@
     }
 
     function onActivate() {
+      // Clicks unlock audio only — sequence advances on its own timers/recovery.
       unlockAudio();
-      // Second click does not skip — only Skip button / sequence advances.
     }
 
 
@@ -4151,12 +4137,6 @@
       },
       { once: true }
     );
-    skip.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      unlockAudio();
-      if (phase === "show") beginExit();
-      else leaveToCake();
-    });
 
     unlockAudio();
     preloadMusic();
