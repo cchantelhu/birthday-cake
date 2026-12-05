@@ -2263,8 +2263,9 @@
         { rgb: [255, 196, 92], w: 0.07, tone: "gold" }, // #FFC45C richer gold
       ];
       function pickPalette(preferGold) {
+        // Honor weights; only a soft nudge toward warm when explicitly preferred.
         let roll = Math.random();
-        if (preferGold) roll = 0.42 + roll * 0.58; // bias into ivory/gold band
+        if (preferGold) roll = Math.min(0.999, roll * 0.92 + 0.08);
         let acc = 0;
         for (const p of palette) {
           acc += p.w;
@@ -2356,7 +2357,7 @@
           s.brightness = between(104, 122) + nearCore * 10;
           s.diamond = true;
         }
-        const picked = pickPalette(layer === "dust" ? Math.random() < 0.45 : Math.random() < 0.55);
+        const picked = pickPalette(Math.random() < 0.28);
         s.rgb = picked.rgb;
         s.tone = picked.tone;
         s.cool = picked.tone === "silver";
@@ -2394,7 +2395,7 @@
         s.layer = "dust";
         s.alpha0 = Math.min(1, between(0.42, 0.72) * (0.65 + nearCore * 0.35));
         s.size = between(0.42, 0.95);
-        const picked = pickPalette(Math.random() < 0.5);
+        const picked = pickPalette(Math.random() < 0.3);
         s.rgb = picked.rgb;
         s.tone = picked.tone;
         s.cool = picked.tone === "silver";
@@ -2447,7 +2448,7 @@
           s.brightness = between(110, 124);
           s.diamond = true;
         }
-        const picked = pickPalette(s.layer === "diamond" ? Math.random() < 0.4 : Math.random() < 0.55);
+        const picked = pickPalette(Math.random() < 0.3);
         s.rgb = picked.rgb;
         s.tone = picked.tone;
         s.cool = picked.tone === "silver";
@@ -3054,17 +3055,18 @@
             : "ivory");
       const cool = tone === "silver";
       const gold = tone === "gold";
-      // Preserve tone: silver stays cool; gold keeps golden body (white only in tiny core).
-      const lift = flash * (gold ? 18 : 28) + (brN - 1) * 14 + depth * 3;
-      const warmR = Math.min(255, rgb[0] + lift * (cool ? 0.45 : gold ? 0.35 : 0.7));
-      const warmG = Math.min(
-        255,
-        rgb[1] * (cool ? 1 : gold ? 0.96 : 0.97) + lift * (cool ? 0.45 : gold ? 0.42 : 0.7)
-      );
+      // Preserve tone: silver stays cool blue-white; gold keeps golden body (white only in tiny core).
+      const lift = flash * (gold ? 16 : cool ? 22 : 24) + (brN - 1) * 12 + depth * 3;
+      const warmR = cool
+        ? Math.min(248, rgb[0] + lift * 0.25)
+        : Math.min(255, rgb[0] + lift * (gold ? 0.3 : 0.55));
+      const warmG = cool
+        ? Math.min(252, rgb[1] + lift * 0.28)
+        : Math.min(255, rgb[1] * (gold ? 0.96 : 0.97) + lift * (gold ? 0.38 : 0.65));
       const warmB = cool
-        ? Math.min(255, rgb[2] + lift * 0.4)
+        ? Math.min(255, rgb[2] + lift * 0.55)
         : gold
-          ? Math.min(170, rgb[2] * 0.92 + lift * 0.18)
+          ? Math.min(165, rgb[2] * 0.9 + lift * 0.15)
           : Math.min(210, rgb[2] * 0.85 + lift * 0.28);
       const hot = flash > 0.55 || (s.diamond && flash > 0.28) || s.flashTier === "brilliant";
       // Body color keeps identity even on flash; only the pinpoint core goes white.
