@@ -476,6 +476,8 @@
         let alphaSum = 0;
         let visible = 0;
         let absorbed = 0;
+        const tones = { silver: 0, ivory: 0, gold: 0, other: 0 };
+        let brilliant = 0;
         for (const s of skyStars) {
           if (s.absorbed) {
             absorbed += 1;
@@ -485,6 +487,10 @@
           if (a < alphaMin) alphaMin = a;
           alphaSum += a;
           if (a >= 0.04) visible += 1;
+          const t = s.tone || (s.cool ? "silver" : "other");
+          if (tones[t] != null) tones[t] += 1;
+          else tones.other += 1;
+          if (s.flashTier === "brilliant") brilliant += 1;
         }
         const liveN = skyStars.length - absorbed;
         const spiralU =
@@ -503,6 +509,8 @@
           skyVisible: visible,
           skyAlphaMin: liveN ? alphaMin : 0,
           skyAlphaAvg: liveN ? alphaSum / liveN : 0,
+          skyTones: tones,
+          skyBrilliant: brilliant,
           trail: trail.length,
           settleAssigned,
           spiralCollapseStarted,
