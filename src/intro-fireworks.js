@@ -476,7 +476,7 @@
         let alphaSum = 0;
         let visible = 0;
         let absorbed = 0;
-        const tones = { silver: 0, ivory: 0, gold: 0, other: 0 };
+        const tones = { champagne: 0, warmGold: 0, ivory: 0, warmWhite: 0, other: 0 };
         let brilliant = 0;
         for (const s of skyStars) {
           if (s.absorbed) {
@@ -487,7 +487,7 @@
           if (a < alphaMin) alphaMin = a;
           alphaSum += a;
           if (a >= 0.04) visible += 1;
-          const t = s.tone || (s.cool ? "silver" : "other");
+          const t = s.tone || "other";
           if (tones[t] != null) tones[t] += 1;
           else tones.other += 1;
           if (s.flashTier === "brilliant") brilliant += 1;
@@ -2255,17 +2255,17 @@
       // Slight arm asymmetry; ~10–15% thicker than v9 for fuller arms/tails, dark lanes kept.
       const armLen = [0.94, 1.0, 0.84, 0.97];
       const armThick = [1.14, 1.32, 0.96, 1.21];
-      // ~50% silvery white / 25% warm ivory / 25% gold (champagne + richer accents).
+      // Cake particle palette (exact weights) — champagne-dominant; no cool silver.
       const palette = [
-        { rgb: [242, 245, 255], w: 0.5, tone: "silver" }, // #F2F5FF
-        { rgb: [255, 240, 208], w: 0.25, tone: "ivory" }, // #FFF0D0
-        { rgb: [255, 214, 138], w: 0.18, tone: "gold" }, // #FFD68A champagne
-        { rgb: [255, 196, 92], w: 0.07, tone: "gold" }, // #FFC45C richer gold
+        { rgb: [255, 217, 138], w: 0.48, tone: "champagne" }, // #FFD98A
+        { rgb: [255, 206, 122], w: 0.2, tone: "warmGold" }, // #FFCE7A
+        { rgb: [255, 230, 176], w: 0.18, tone: "ivory" }, // #FFE6B0
+        { rgb: [255, 247, 230], w: 0.14, tone: "warmWhite" }, // #FFF7E6 diamond highlights
       ];
-      function pickPalette(preferGold) {
-        // Honor weights; only a soft nudge toward warm when explicitly preferred.
+      function pickPalette(preferBodyGold) {
+        // Exact cake weights; optional soft lean away from warm-white for body dust.
         let roll = Math.random();
-        if (preferGold) roll = Math.min(0.999, roll * 0.92 + 0.08);
+        if (preferBodyGold) roll = Math.min(0.999, roll * 0.9);
         let acc = 0;
         for (const p of palette) {
           acc += p.w;
@@ -2357,11 +2357,12 @@
           s.brightness = between(104, 122) + nearCore * 10;
           s.diamond = true;
         }
-        const picked = pickPalette(Math.random() < 0.28);
+        // Body gold lean for dust/stars; diamonds may take warm-white highlight slots.
+        const picked = pickPalette(layer !== "diamond");
         s.rgb = picked.rgb;
         s.tone = picked.tone;
-        s.cool = picked.tone === "silver";
-        s.hue = s.cool ? 210 : 42;
+        s.cool = false;
+        s.hue = 42;
         s.depth = between(-0.85, 1);
         assignFlash(s, layer);
         s.alpha = 0; // fully transparent until reveal (no frozen ghost)
@@ -2395,11 +2396,11 @@
         s.layer = "dust";
         s.alpha0 = Math.min(1, between(0.42, 0.72) * (0.65 + nearCore * 0.35));
         s.size = between(0.42, 0.95);
-        const picked = pickPalette(Math.random() < 0.3);
+        const picked = pickPalette(true);
         s.rgb = picked.rgb;
         s.tone = picked.tone;
-        s.cool = picked.tone === "silver";
-        s.hue = s.cool ? 205 : 43;
+        s.cool = false;
+        s.hue = 43;
         s.brightness = between(92, 110) + nearCore * 8;
         s.depth = between(-1, 1);
         s.diamond = Math.random() < 0.06;
@@ -2448,11 +2449,11 @@
           s.brightness = between(110, 124);
           s.diamond = true;
         }
-        const picked = pickPalette(Math.random() < 0.3);
+        const picked = pickPalette(s.layer !== "diamond");
         s.rgb = picked.rgb;
         s.tone = picked.tone;
-        s.cool = picked.tone === "silver";
-        s.hue = s.cool ? 215 : 42;
+        s.cool = false;
+        s.hue = 42;
         s.depth = between(-0.4, 1);
         assignFlash(s, s.layer);
         s.alpha = 0;
@@ -2477,11 +2478,11 @@
         s.fromY = s.y;
         s.alpha0 = between(0.03, 0.07);
         s.size = between(0.16, 0.4);
-        const picked = pickPalette(false);
+        const picked = pickPalette(true);
         s.rgb = picked.rgb;
         s.tone = picked.tone;
-        s.cool = picked.tone === "silver";
-        s.hue = s.cool ? 200 : 42;
+        s.cool = false;
+        s.hue = 42;
         s.brightness = between(72, 88);
         s.depth = between(-1, 0.4);
         s.diamond = false;
@@ -2501,7 +2502,9 @@
         leadStar.join = 0;
         leadStar.size = Math.max(leadStar.size, 2.35);
         leadStar.hue = 44;
-        leadStar.rgb = [255, 255, 255];
+        leadStar.rgb = [255, 217, 138]; // champagne #FFD98A
+        leadStar.tone = "champagne";
+        leadStar.cool = false;
         leadStar.brightness = Math.max(108, leadStar.brightness || 108);
         leadStar.alpha = 1;
         leadStar.diamond = true;
@@ -2986,34 +2989,38 @@
 
     /** Fine tapered four-point rays (cake diamond / anamorphic flare reference). */
     function drawCrystallineRays(rayLen, alpha, warmRgb, flash, opts) {
-      const goldish = opts && opts.gold;
-      const lwCore = 0.4 + flash * 0.2;
-      const lwTip = goldish ? 0.32 : 0.24;
+      // Galaxy cake-gold path: warm cores from particle color (no cool/pure-white axes).
+      const goldish = !opts || opts.gold !== false;
+      const lwCore = 0.38 + flash * 0.18;
+      const lwTip = goldish ? 0.34 : 0.24;
       ctx.lineCap = "round";
-      // Colored mid-axis first so gold/silver identity survives additive white cores.
-      ctx.globalAlpha = alpha * (goldish ? 0.55 + flash * 0.3 : 0.32 + flash * 0.22);
+      // Colored full-length axes — golden identity through additive blend.
+      ctx.globalAlpha = alpha * (goldish ? 0.58 + flash * 0.28 : 0.32 + flash * 0.22);
       ctx.strokeStyle = `rgba(${warmRgb[0]},${warmRgb[1]},${warmRgb[2]},0.98)`;
-      ctx.lineWidth = lwTip + (goldish ? 0.12 : 0);
+      ctx.lineWidth = lwTip + (goldish ? 0.1 : 0);
       ctx.beginPath();
       ctx.moveTo(-rayLen, 0);
       ctx.lineTo(rayLen, 0);
       ctx.moveTo(0, -rayLen);
       ctx.lineTo(0, rayLen);
       ctx.stroke();
-      // Bright white core axes (shorter than colored tips)
-      ctx.globalAlpha = alpha * (0.62 + flash * 0.3);
-      ctx.strokeStyle = "rgba(255,255,255,0.98)";
+      // Warm highlight core (lifted from particle color) — never pure white / blue-white.
+      const coreR = Math.min(255, warmRgb[0] + 18);
+      const coreG = Math.min(255, Math.round(warmRgb[1] * 0.98 + 20));
+      const coreB = Math.min(220, Math.round(warmRgb[2] * 0.75 + 48));
+      ctx.globalAlpha = alpha * (0.42 + flash * 0.28);
+      ctx.strokeStyle = `rgba(${coreR},${coreG},${coreB},0.95)`;
       ctx.lineWidth = lwCore;
       ctx.beginPath();
-      ctx.moveTo(-rayLen * 0.48, 0);
-      ctx.lineTo(rayLen * 0.48, 0);
-      ctx.moveTo(0, -rayLen * 0.48);
-      ctx.lineTo(0, rayLen * 0.48);
+      ctx.moveTo(-rayLen * 0.42, 0);
+      ctx.lineTo(rayLen * 0.42, 0);
+      ctx.moveTo(0, -rayLen * 0.42);
+      ctx.lineTo(0, rayLen * 0.42);
       ctx.stroke();
       // Subtle diagonal diamond tips on stronger flashes only
       if (flash > 0.4) {
         const d = rayLen * (0.38 + flash * 0.12);
-        ctx.globalAlpha = alpha * (goldish ? 0.32 : 0.22) * flash;
+        ctx.globalAlpha = alpha * (goldish ? 0.3 : 0.22) * flash;
         ctx.strokeStyle = `rgba(${warmRgb[0]},${warmRgb[1]},${warmRgb[2]},0.95)`;
         ctx.lineWidth = 0.22;
         ctx.beginPath();
@@ -3039,122 +3046,104 @@
       const br = s.brightness != null ? s.brightness : 100;
       const brN = Math.min(1.35, Math.max(0.55, br / 100));
       // Brightness drives visibility; keep collective radiance without soft bokeh wash.
-      const a = Math.min(1, (s.alpha != null ? s.alpha : 1) * tw * brN * (1 + flash * 0.55));
+      const a = Math.min(1, (s.alpha != null ? s.alpha : 1) * tw * brN * (1 + flash * 0.48));
       if (a < 0.035) return;
       const depthScale = 1 + depth * 0.12;
       // Smaller sharp points (cut oversized circular bodies); keep lead distinct.
       const size =
         (s.size || 1.6) * depthScale * (s.isLead ? 1.0 : 1.12) * SCALE * (0.9 + brN * 0.18);
-      const rgb = s.rgb || [255, 214, 138];
+      const rgb = s.rgb || [255, 217, 138];
       const tone =
         s.tone ||
-        (s.cool === true || (rgb[2] >= rgb[1] * 0.92 && rgb[1] >= rgb[0] * 0.88)
-          ? "silver"
-          : rgb[2] < 160
-            ? "gold"
-            : "ivory");
-      const cool = tone === "silver";
-      const gold = tone === "gold";
-      // Preserve tone: silver stays cool blue-white; gold keeps golden body (white only in tiny core).
-      const lift = flash * (gold ? 16 : cool ? 22 : 24) + (brN - 1) * 12 + depth * 3;
-      const warmR = cool
-        ? Math.min(248, rgb[0] + lift * 0.25)
-        : Math.min(255, rgb[0] + lift * (gold ? 0.3 : 0.55));
-      const warmG = cool
-        ? Math.min(252, rgb[1] + lift * 0.28)
-        : Math.min(255, rgb[1] * (gold ? 0.96 : 0.97) + lift * (gold ? 0.38 : 0.65));
-      const warmB = cool
-        ? Math.min(255, rgb[2] + lift * 0.55)
-        : gold
-          ? Math.min(165, rgb[2] * 0.9 + lift * 0.15)
-          : Math.min(210, rgb[2] * 0.85 + lift * 0.28);
+        (rgb[2] >= 210 ? "warmWhite" : rgb[2] >= 160 ? "ivory" : rgb[1] >= 210 ? "champagne" : "warmGold");
+      const bodyGold = tone === "champagne" || tone === "warmGold";
+      const warmWhite = tone === "warmWhite";
+      // Keep champagne/gold identity through flash; never bleach toward cool silver-white.
+      const lift = flash * (bodyGold ? 12 : warmWhite ? 10 : 14) + (brN - 1) * 10 + depth * 2;
+      const warmR = Math.min(255, rgb[0] + lift * (bodyGold ? 0.22 : 0.4));
+      const warmG = Math.min(255, rgb[1] * (bodyGold ? 0.97 : 0.98) + lift * (bodyGold ? 0.32 : 0.45));
+      // Cap blue so additive "lighter" stacking stays warm gold, not washed white.
+      const warmB = bodyGold
+        ? Math.min(148, rgb[2] * 0.88 + lift * 0.12)
+        : warmWhite
+          ? Math.min(210, rgb[2] * 0.9 + lift * 0.18)
+          : Math.min(175, rgb[2] * 0.86 + lift * 0.2);
       const hot = flash > 0.55 || (s.diamond && flash > 0.28) || s.flashTier === "brilliant";
-      // Body color keeps identity even on flash; only the pinpoint core goes white.
       const rr = warmR;
       const gg = warmG;
       const bb = warmB;
-      const rayTint = cool
-        ? [232, 238, 255]
-        : gold
-          ? rgb[2] < 120
-            ? [255, 196, 92]
-            : [255, 214, 138]
-          : [255, 232, 190];
+      const rayTint = bodyGold
+        ? tone === "warmGold"
+          ? [255, 206, 122]
+          : [255, 217, 138]
+        : warmWhite
+          ? [255, 247, 230]
+          : [255, 230, 176];
       const layer = s.layer || (s.diamond ? "diamond" : size > 2.4 ? "star" : "dust");
       ctx.save();
       ctx.translate(s.x, s.y);
       if (s.isLead) {
         const arm = 4.6 + tw * 2.4 + (s.size || 2.35) * 0.55;
-        // Tiny concentrated glow only (cut soft radial wash).
+        // Tiny concentrated warm glow only (cut soft radial wash / cool silver).
         ctx.globalAlpha = a * 0.07;
         const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 3.2);
-        glow.addColorStop(0, "rgba(255,255,255,0.92)");
-        glow.addColorStop(1, "rgba(242,245,255,0)");
+        glow.addColorStop(0, "rgba(255,247,230,0.9)");
+        glow.addColorStop(1, "rgba(255,217,138,0)");
         ctx.fillStyle = glow;
         ctx.beginPath();
         ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
         ctx.fill();
-        drawCrystallineRays(arm, a, [255, 232, 190], Math.max(0.55, flash), { gold: false });
+        drawCrystallineRays(arm, a, [255, 217, 138], Math.max(0.55, flash), { gold: true });
         ctx.globalAlpha = Math.min(1, a * 1.05);
-        ctx.fillStyle = "#FFFFFF";
+        ctx.fillStyle = "#FFD98A";
         drawDiamond(0, 0, 1.85 + (s.size || 2.35) * 0.12);
         ctx.fill();
+        // Smallest brightest diamond reflection — warm white, not cool pure white.
         ctx.globalAlpha = Math.min(1, a * 1.1);
-        ctx.fillStyle = "#FFF0D0";
+        ctx.fillStyle = "#FFF7E6";
         ctx.beginPath();
-        ctx.arc(0, 0, 0.75, 0, Math.PI * 2);
+        ctx.arc(0, 0, 0.62, 0, Math.PI * 2);
         ctx.fill();
       } else if (layer === "diamond" || s.diamond || hot) {
-        // Cake-like crystalline sparkle: sharp white center + fine tapered rays.
+        // Cake-like crystalline sparkle: warm body + fine tapered rays; tiny warm-white pin.
         const coreR = Math.max(0.5, size * 0.2);
         const ray =
           Math.max(2.4, size * 1.55) * (0.9 + flash * (0.55 + (s.flashTier === "brilliant" ? 0.55 : 0.35)));
         if (flash > 0.3) {
-          ctx.globalAlpha = a * (0.035 + flash * 0.05);
+          ctx.globalAlpha = a * (0.03 + flash * 0.045);
           const glowR = Math.max(1.15, coreR * (1.7 + flash * 0.55));
           const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, glowR);
-          glow.addColorStop(
-            0,
-            cool
-              ? "rgba(255,255,255,0.85)"
-              : gold
-                ? `rgba(${rayTint[0]},${rayTint[1]},${rayTint[2]},0.78)`
-                : "rgba(255,240,208,0.8)"
-          );
-          glow.addColorStop(
-            1,
-            cool
-              ? "rgba(242,245,255,0)"
-              : `rgba(${rayTint[0]},${rayTint[1]},${rayTint[2]},0)`
-          );
+          glow.addColorStop(0, `rgba(${rayTint[0]},${rayTint[1]},${rayTint[2]},0.78)`);
+          glow.addColorStop(1, `rgba(${rayTint[0]},${rayTint[1]},${rayTint[2]},0)`);
           ctx.fillStyle = glow;
           ctx.beginPath();
           ctx.arc(0, 0, glowR, 0, Math.PI * 2);
           ctx.fill();
         }
-        drawCrystallineRays(ray, a, rayTint, Math.max(0.35, flash), { gold });
-        // White pinpoint center; gold keeps a warm collar so identity survives flash.
-        if (gold) {
-          ctx.globalAlpha = Math.min(1, a * (0.85 + flash * 0.15));
-          ctx.fillStyle = `rgba(${rr},${gg},${bb},1)`;
+        drawCrystallineRays(ray, a, rayTint, Math.max(0.35, flash), { gold: true });
+        // Warm golden collar so identity survives flash under additive blend.
+        ctx.globalAlpha = Math.min(1, a * (0.88 + flash * 0.12));
+        ctx.fillStyle = `rgba(${rr},${gg},${bb},1)`;
+        ctx.beginPath();
+        ctx.arc(0, 0, coreR * 1.12, 0, Math.PI * 2);
+        ctx.fill();
+        // Near-white only for the smallest brightest diamond reflection.
+        if (hot || warmWhite || flash > 0.4) {
+          ctx.globalAlpha = Math.min(1, a * (0.95 + flash * 0.15));
+          ctx.fillStyle = "#FFF7E6";
           ctx.beginPath();
-          ctx.arc(0, 0, coreR * 1.15, 0, Math.PI * 2);
+          ctx.arc(0, 0, coreR * 0.48, 0, Math.PI * 2);
           ctx.fill();
         }
-        ctx.globalAlpha = Math.min(1, a * (1.05 + flash * 0.2));
-        ctx.fillStyle = "#FFFFFF";
-        ctx.beginPath();
-        ctx.arc(0, 0, gold ? coreR * 0.62 : coreR, 0, Math.PI * 2);
-        ctx.fill();
       } else if (layer === "star") {
-        // Small concentrated star — silver / ivory / gold core + fine micro-rays.
+        // Small concentrated star — champagne / warm-gold core + fine micro-rays.
         const coreR = Math.max(0.48, size * 0.24);
         drawCrystallineRays(
           Math.max(1.5, size * 0.9) * (0.75 + flash * 0.45),
           a * (0.55 + flash * 0.35),
           rayTint,
           Math.max(0.2, flash),
-          { gold }
+          { gold: true }
         );
         ctx.globalAlpha = a;
         ctx.fillStyle = `rgba(${rr},${gg},${bb},1)`;
@@ -3162,7 +3151,8 @@
         ctx.arc(0, 0, coreR, 0, Math.PI * 2);
         ctx.fill();
         ctx.globalAlpha = Math.min(1, a * 0.95);
-        ctx.fillStyle = cool ? "#F2F5FF" : gold ? "#FFD68A" : "#FFF0D0";
+        ctx.fillStyle =
+          tone === "warmGold" ? "#FFCE7A" : tone === "warmWhite" ? "#FFF7E6" : tone === "ivory" ? "#FFE6B0" : "#FFD98A";
         ctx.beginPath();
         ctx.arc(0, 0, Math.max(0.25, coreR * 0.42), 0, Math.PI * 2);
         ctx.fill();
@@ -3481,10 +3471,16 @@
         ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = "source-over";
       }
-      // Additive blend so the lead star + trail read as one bright spark
+      // Trail / lead stay additive; dense galaxy field uses source-over so champagne
+      // gold does not bleach to white under canvas "lighter" stacking (cake match).
       ctx.globalCompositeOperation = "lighter";
       drawTrail();
+      const galaxyWarmField =
+        (phase === "galaxy" || phase === "settle" || phase === "ignite" || phase === "leaving") &&
+        skyStars.length > 80;
+      if (galaxyWarmField) ctx.globalCompositeOperation = "source-over";
       for (const s of skyStars) drawSparklePoint(s);
+      if (galaxyWarmField) ctx.globalCompositeOperation = "lighter";
       if (leadStar) drawSparklePoint(leadStar);
       drawIgniteFlash();
       ctx.globalCompositeOperation = "source-over";
