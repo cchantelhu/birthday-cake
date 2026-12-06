@@ -1,6 +1,6 @@
 /**
  * Birthday intro gate — Sparkle-style fireworks + one continuous lead star.
- * Audio: CC0 sample launch whistle → boom (synth fallback). See assets/sfx/CREDITS.txt.
+ * Audio: CC0 sample launch whistle → boom only (silent if decode fails). See assets/sfx/CREDITS.txt.
  * Sequence (intro-only; cake stays v3):
  *   1) short fireworks; last burst sparks fade; ONE bright diamond lead spark
  *   2) pact lines (shiny italic serif); lead traces a heart around the text with
@@ -72,8 +72,8 @@
     // index bundle bumped for world-space selected wish-frame focus (vs rotating parent).
     const CAKE_SCRIPTS = [
       "./src/wish-frames.js?v=121",
-      "./assets/index-CZPyPNxJ.js?v=134",
-      "./src/wish-layer.js?v=123",
+      "./assets/index-CZPyPNxJ.js?v=136",
+      "./src/wish-layer.js?v=124",
     ];
     const MUSIC_URL = "./audio/happy-birthday-acoustic-guitar.mp3";
     // First audible guitar sample sits ~0.333s into the file (leading silence).
@@ -534,7 +534,9 @@
           galaxyCy,
           galaxyHoldElapsed,
           cakeReady,
+          cakeReadySource: window.__cakeReadySource || null,
           cakeLoopSuspended,
+          frameloop: window.__cakeFrameloop || null,
           tip: candleTip
             ? { x: candleTip.x, y: candleTip.y, fallback: !!candleTip.fallback }
             : null,
@@ -572,7 +574,7 @@
       return v;
     }
 
-    // ——— Web Audio: CC0 sample whistle→boom, synth fallback ———
+    // ——— Web Audio: CC0 sample whistle→boom (no synth fallback) ———
     let audioCtx = null;
     let masterGain = null;
     let audioUnlocked = false;
@@ -914,77 +916,10 @@
       activeWhistles = 0;
     }
 
-    /** Synth rising bandpass-noise rocket whistle (fallback only after sample load failed). */
-    function startSynthWhistle() {
-      if (!audioUnlocked || !ensureAudio()) return null;
-      if (audioCtx.state === "suspended") return null;
-      if (activeWhistles >= MAX_WHISTLES) return null;
-      const ac = audioCtx;
-      const t0 = ac.currentTime;
-      const rise = between(0.55, 0.95);
-
-      const src = ac.createBufferSource();
-      src.buffer = sharedNoise;
-      src.loop = true;
-
-      const bp = ac.createBiquadFilter();
-      bp.type = "bandpass";
-      bp.Q.value = 14;
-      const f0 = between(700, 1100);
-      const f1 = between(2200, 3400);
-      bp.frequency.setValueAtTime(f0, t0);
-      bp.frequency.exponentialRampToValueAtTime(f1, t0 + rise);
-
-      const g = ac.createGain();
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(0.14, t0 + 0.08);
-      g.gain.setValueAtTime(0.14, t0 + rise);
-
-      const whoosh = ac.createBufferSource();
-      whoosh.buffer = sharedNoise;
-      whoosh.loop = true;
-      const lp = ac.createBiquadFilter();
-      lp.type = "lowpass";
-      lp.frequency.setValueAtTime(380, t0);
-      lp.frequency.exponentialRampToValueAtTime(160, t0 + rise);
-      const wg = ac.createGain();
-      wg.gain.setValueAtTime(0.0001, t0);
-      wg.gain.exponentialRampToValueAtTime(0.06, t0 + 0.05);
-      wg.gain.setValueAtTime(0.05, t0 + rise);
-
-      src.connect(bp);
-      bp.connect(g);
-      g.connect(masterGain);
-      whoosh.connect(lp);
-      lp.connect(wg);
-      wg.connect(masterGain);
-
-      src.start(t0);
-      whoosh.start(t0);
-      activeWhistles += 1;
-
-      let stopped = false;
-      return {
-        stop() {
-          if (stopped) return;
-          stopped = true;
-          activeWhistles = Math.max(0, activeWhistles - 1);
-          const t = ac.currentTime;
-          try {
-            g.gain.cancelScheduledValues(t);
-            g.gain.setValueAtTime(Math.max(g.gain.value, 0.0001), t);
-            g.gain.exponentialRampToValueAtTime(0.0001, t + 0.04);
-            wg.gain.cancelScheduledValues(t);
-            wg.gain.setValueAtTime(Math.max(wg.gain.value, 0.0001), t);
-            wg.gain.exponentialRampToValueAtTime(0.0001, t + 0.04);
-            src.stop(t + 0.06);
-            whoosh.stop(t + 0.06);
-          } catch (_) {}
-        },
-      };
-    }
-
-    /** Launch whistle: CC0 sample preferred; synth only if recordings failed. */
+    /**
+     * Launch whistle: CC0 samples only. Synth fallback removed — stay silent if
+     * decode failed or buffers are still loading (honest autoplay / asset QA).
+     */
     function startLaunchWhistle() {
       if (!audioUnlocked || !ensureAudio()) return null;
       if (audioCtx.state === "suspended") return null;
@@ -993,107 +928,37 @@
         preloadSfx();
         return null;
       }
-      if (whistleBuf) {
-        const ac = audioCtx;
-        const rate = between(0.92, 1.08);
-        const voice = playBuffer(whistleBuf, between(0.42, 0.58), rate);
-        if (!voice) return sfxLoadState === "failed" ? startSynthWhistle() : null;
-        activeWhistles += 1;
-        let stopped = false;
-        return {
-          stop() {
-            if (stopped) return;
-            stopped = true;
-            activeWhistles = Math.max(0, activeWhistles - 1);
-            const t = ac.currentTime;
-            try {
-              voice.g.gain.cancelScheduledValues(t);
-              voice.g.gain.setValueAtTime(Math.max(voice.g.gain.value, 0.0001), t);
-              voice.g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
-              voice.src.stop(t + 0.07);
-            } catch (_) {}
-          },
-        };
+      if (!whistleBuf) {
+        window.__sfxMode = sfxLoadState === "failed" ? "silent-failed" : "silent";
+        return null;
       }
-      return sfxLoadState === "failed" ? startSynthWhistle() : null;
-    }
-
-    /** Synth boom fallback (thump + crack) — only after sample load failed. */
-    function playSynthBoom(kind) {
-      if (!audioUnlocked || !ensureAudio()) return;
-      if (audioCtx.state === "suspended") return;
       const ac = audioCtx;
-      const t0 = ac.currentTime;
-
-      const thump = ac.createOscillator();
-      const tg = ac.createGain();
-      thump.type = "sine";
-      thump.frequency.setValueAtTime(between(95, 130), t0);
-      thump.frequency.exponentialRampToValueAtTime(between(32, 48), t0 + 0.28);
-      tg.gain.setValueAtTime(0.0001, t0);
-      tg.gain.exponentialRampToValueAtTime(0.42, t0 + 0.008);
-      tg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.38);
-      thump.connect(tg);
-      tg.connect(masterGain);
-      thump.start(t0);
-      thump.stop(t0 + 0.4);
-
-      const crack = ac.createBufferSource();
-      crack.buffer = sharedNoise;
-      const cf = ac.createBiquadFilter();
-      cf.type = "bandpass";
-      cf.Q.value = 1.2;
-      cf.frequency.setValueAtTime(between(900, 1600), t0);
-      cf.frequency.exponentialRampToValueAtTime(between(180, 320), t0 + 0.18);
-      const cg = ac.createGain();
-      const crackPeak = kind === "heart" || kind === "flower" ? 0.22 : 0.32;
-      cg.gain.setValueAtTime(0.0001, t0);
-      cg.gain.exponentialRampToValueAtTime(crackPeak, t0 + 0.006);
-      cg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
-      crack.connect(cf);
-      cf.connect(cg);
-      cg.connect(masterGain);
-      crack.start(t0);
-      crack.stop(t0 + 0.24);
-
-      const snap = ac.createBufferSource();
-      snap.buffer = sharedNoise;
-      const sf = ac.createBiquadFilter();
-      sf.type = "highpass";
-      sf.frequency.value = 2800;
-      const sg = ac.createGain();
-      sg.gain.setValueAtTime(0.0001, t0);
-      sg.gain.exponentialRampToValueAtTime(0.16, t0 + 0.003);
-      sg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.05);
-      snap.connect(sf);
-      sf.connect(sg);
-      sg.connect(masterGain);
-      snap.start(t0);
-      snap.stop(t0 + 0.06);
-
-      if (kind === "crackle" || kind === "crossette") {
-        for (let i = 0; i < 5; i++) {
-          const delay = 0.06 + i * 0.04 + Math.random() * 0.02;
-          const pop = ac.createBufferSource();
-          pop.buffer = sharedNoise;
-          const pf = ac.createBiquadFilter();
-          pf.type = "bandpass";
-          pf.Q.value = 6;
-          pf.frequency.value = between(1800, 4200);
-          const pg = ac.createGain();
-          pg.gain.setValueAtTime(0.0001, t0 + delay);
-          pg.gain.exponentialRampToValueAtTime(0.08, t0 + delay + 0.003);
-          pg.gain.exponentialRampToValueAtTime(0.0001, t0 + delay + 0.04);
-          pop.connect(pf);
-          pf.connect(pg);
-          pg.connect(masterGain);
-          pop.start(t0 + delay);
-          pop.stop(t0 + delay + 0.05);
-        }
+      const rate = between(0.92, 1.08);
+      const voice = playBuffer(whistleBuf, between(0.42, 0.58), rate);
+      if (!voice) {
+        window.__sfxMode = "silent-play-miss";
+        return null;
       }
+      window.__sfxMode = "recorded";
+      activeWhistles += 1;
+      let stopped = false;
+      return {
+        stop() {
+          if (stopped) return;
+          stopped = true;
+          activeWhistles = Math.max(0, activeWhistles - 1);
+          const t = ac.currentTime;
+          try {
+            voice.g.gain.cancelScheduledValues(t);
+            voice.g.gain.setValueAtTime(Math.max(voice.g.gain.value, 0.0001), t);
+            voice.g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+            voice.src.stop(t + 0.07);
+          } catch (_) {}
+        },
+      };
     }
 
-    /** Sharp go-off boom: CC0 sample preferred; synth only if recordings failed. */
+    /** Sharp go-off boom: CC0 samples only (no synth fallback). */
     function playExplosionBoom(kind) {
       if (!audioUnlocked || !ensureAudio()) return;
       if (audioCtx.state === "suspended") return;
@@ -1104,9 +969,10 @@
       if (boomBufs.length) {
         const buf = boomBufs[(Math.random() * boomBufs.length) | 0];
         playBuffer(buf, between(0.55, 0.78), between(0.94, 1.06));
+        window.__sfxMode = "recorded";
         return;
       }
-      if (sfxLoadState === "failed") playSynthBoom(kind);
+      window.__sfxMode = sfxLoadState === "failed" ? "silent-failed" : "silent";
     }
 
     function installFiberCaptureHook() {
@@ -2189,14 +2055,15 @@
       }, 120);
     }
 
-    /** After geometry/candle coords exist, stop always-on R3F so intro RAF is not starved. */
+    /**
+     * After geometry/candle coords exist, switch R3F to demand-frame mode.
+     * NOTE: frameloop "never" ignores invalidate() — must use "demand" + invalidate.
+     */
     function suspendCakeLoopIfWarm() {
       if (cakeLoopSuspended || cakeLoopRestored || finished) return false;
       if (phase === "ignite" || phase === "leaving") return false;
       const st = getR3FState();
       if (!st || typeof st.setFrameloop !== "function") return false;
-      // Prefer tip + particle seats, but still suspend once cakeReady so intro rAF
-      // is not starved on software GL (fallback tip covers missing candle reads).
       if (!cakeReady) return false;
       if (!candleTip) {
         const fb = sampleFallbackCakeTargets();
@@ -2206,22 +2073,25 @@
         }
       }
       try {
-        // One last demand paint, then freeze continuous R3F work under the intro veil.
-        if (typeof st.invalidate === "function") st.invalidate();
-        st.setFrameloop("never");
+        st.setFrameloop("demand");
         cakeLoopSuspended = true;
-        window.__cakeFrameloop = "never";
+        window.__cakeFrameloop = "demand";
+        if (typeof st.invalidate === "function") st.invalidate();
         return true;
       } catch (_) {
         return false;
       }
     }
 
-    /** Demand a single R3F frame while suspended (tip / seat refresh). */
+    /** Demand a single R3F frame while on demand-loop (tip / seat refresh). */
     function demandCakeFrame() {
       const st = getR3FState();
       if (!st) return;
       try {
+        if (cakeLoopSuspended && st.frameloop !== "demand" && typeof st.setFrameloop === "function") {
+          st.setFrameloop("demand");
+          window.__cakeFrameloop = "demand";
+        }
         if (typeof st.invalidate === "function") st.invalidate();
       } catch (_) {}
     }
@@ -2240,12 +2110,38 @@
       } catch (_) {}
     }
 
+    function markCakeReady(source) {
+      if (cakeReady) return;
+      cakeReady = true;
+      try {
+        window.__cakeReadySource = source || "unknown";
+      } catch (_) {}
+      applyCakeIntroDim(true);
+      readCandleTipScreen();
+      refreshParticleLitState(true);
+      ensurePathEndsAtCandle();
+      window.setTimeout(() => {
+        if (!finished && phase !== "ignite" && phase !== "leaving") {
+          readCandleTipScreen();
+          refreshParticleLitState(true);
+          warmLiveTargetsAsync();
+          suspendCakeLoopIfWarm();
+        }
+      }, 120);
+      window.setTimeout(() => {
+        if (!finished && phase !== "ignite" && phase !== "leaving") {
+          suspendCakeLoopIfWarm();
+        }
+      }, 400);
+    }
+
     function watchCakeReady() {
       const start = performance.now();
       const poll = () => {
         if (finished) return;
         const c = document.querySelector("#root canvas");
-        if (c && c.width > 8 && c.height > 8) {
+        const hasCanvas = !!(c && c.width > 8 && c.height > 8);
+        if (hasCanvas) {
           cakeReadyFrames += 1;
           const st = getR3FState();
           const hasScene = !!(st && st.scene);
@@ -2254,32 +2150,33 @@
             window.__birthdayWishFrames.length >= 8;
           // Require a live R3F scene (or long warm) so size-alone / timeout don't lock wrong frames.
           if (cakeReadyFrames >= 3 && hasWishes && (hasScene || cakeReadyFrames >= 90)) {
-            cakeReady = true;
-            applyCakeIntroDim(true);
-            readCandleTipScreen();
-            refreshParticleLitState(true);
-            ensurePathEndsAtCandle();
-            // Brief always-on window for seats/tip, then suspend so intro RAF stays healthy.
-            window.setTimeout(() => {
-              if (!finished && phase !== "ignite" && phase !== "leaving") {
-                readCandleTipScreen();
-                refreshParticleLitState(true);
-                warmLiveTargetsAsync();
-                suspendCakeLoopIfWarm();
-              }
-            }, 120);
-            // Hard suspend shortly after — do not let software GL starve heart/galaxy forever.
-            window.setTimeout(() => {
-              if (!finished && phase !== "ignite" && phase !== "leaving") {
-                suspendCakeLoopIfWarm();
-              }
-            }, 400);
+            markCakeReady(hasScene ? "scene" : "warm-frames");
             return;
           }
         }
-        if (performance.now() - start > 45000) {
-          cakeReady = true;
-          return;
+        const waited = performance.now() - start;
+        // Former bug: 45s set cakeReady=true with zero evidence. Refuse that.
+        if (waited > 45000) {
+          const st = getR3FState();
+          const hasScene = !!(st && st.scene);
+          const hasWishes =
+            Array.isArray(window.__birthdayWishFrames) &&
+            window.__birthdayWishFrames.length >= 8;
+          if (hasCanvas && hasWishes && (hasScene || cakeReadyFrames >= 3)) {
+            markCakeReady(hasScene ? "timeout-scene" : "timeout-partial");
+            return;
+          }
+          if (waited > 120000 && hasCanvas) {
+            // Absolute ceiling only when a real cake canvas exists.
+            markCakeReady("timeout-canvas-only");
+            return;
+          }
+          if (waited > 120000 && !hasCanvas) {
+            try {
+              window.__cakeReadySource = "timeout-empty-refused";
+            } catch (_) {}
+            return;
+          }
         }
         requestAnimationFrame(poll);
       };
@@ -3366,7 +3263,10 @@
       } else if (cakeReady && leadStar && uAll >= 1 && elapsed > SPIRAL_IN_MS + 400 && settleFrames >= 24) {
         // Spiral finished — ignite even if tip projection failed (software GL / suspended store).
         beginIgnite();
-      } else if (cakeReady && (motionElapsed > SETTLE_MS / 1000 + 18 || settleFrames > 360) && settleFrames >= 60) {
+      } else if (cakeReady && spiralCollapseStarted && settleFrames > 280 && uAll >= 0.85) {
+        // Low-FPS safety: don't sit in settle forever when tip distance never collapses.
+        beginIgnite();
+      } else if (cakeReady && (motionElapsed > SETTLE_MS / 1000 + 12 || settleFrames > 300) && settleFrames >= 60) {
         // Last-resort only — normal path must be ignite-done.
         finishHandoff("settle-timeout");
       }
@@ -4496,9 +4396,33 @@
       ctx.globalCompositeOperation = "source-over";
     }
 
+    // Smoothness probes (stripped of secrets; for QA only).
+    const smooth = {
+      frames: 0,
+      jank50: 0,
+      jank33: 0,
+      sumDt: 0,
+      maxDt: 0,
+      phaseEnter: {},
+      lastPhase: null,
+    };
+    window.__introSmoothness = smooth;
+
     function loop(now) {
       if (!alive) return;
       try {
+        if (last > 0) {
+          const dtMs = Math.min(250, Math.max(0, now - last));
+          smooth.frames += 1;
+          smooth.sumDt += dtMs;
+          if (dtMs > smooth.maxDt) smooth.maxDt = dtMs;
+          if (dtMs > 50) smooth.jank50 += 1;
+          if (dtMs > 33) smooth.jank33 += 1;
+        }
+        if (phase !== smooth.lastPhase) {
+          smooth.phaseEnter[phase] = now;
+          smooth.lastPhase = phase;
+        }
         if (phase === "words" || phase === "galaxy" || phase === "settle" || phase === "ignite") {
           // Soft-decay leftover fireworks during words
           if (phase === "words") {
