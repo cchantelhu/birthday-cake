@@ -1,1 +1,6 @@
 node_modules/
+
+# Local Chromium QA profiles
+.chrome-verify-*/
+.chrome-*/
+.stability-*

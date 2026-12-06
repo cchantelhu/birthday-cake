@@ -1,6 +1,6 @@
 /**
  * Birthday intro gate — Sparkle-style fireworks + one continuous lead star.
- * Audio: CC0 sample launch whistle → boom (synth fallback). See assets/sfx/CREDITS.txt.
+ * Audio: CC0 sample launch whistle → boom only (silent if decode fails). See assets/sfx/CREDITS.txt.
  * Sequence (intro-only; cake stays v3):
  *   1) short fireworks; last burst sparks fade; ONE bright diamond lead spark
  *   2) pact lines (shiny italic serif); lead traces a heart around the text with
@@ -72,8 +72,8 @@
     // index bundle bumped for world-space selected wish-frame focus (vs rotating parent).
     const CAKE_SCRIPTS = [
       "./src/wish-frames.js?v=121",
-      "./assets/index-CZPyPNxJ.js?v=133",
-      "./src/wish-layer.js?v=122",
+      "./assets/index-CZPyPNxJ.js?v=136",
+      "./src/wish-layer.js?v=124",
     ];
     const MUSIC_URL = "./audio/happy-birthday-acoustic-guitar.mp3";
     // First audible guitar sample sits ~0.333s into the file (leading silence).
@@ -82,6 +82,15 @@
       "./mediapipe/control_utils/control_utils.js",
       "./mediapipe/drawing_utils/drawing_utils.js",
       "./mediapipe/hands/hands.js",
+    ];
+    // Real MediaPipe deps (~16MB) — prefetch during fireworks; never auto-open camera.
+    const MEDIAPIPE_ASSETS = [
+      "./mediapipe/hands/hands_solution_simd_wasm_bin.js",
+      "./mediapipe/hands/hands_solution_simd_wasm_bin.wasm",
+      "./mediapipe/hands/hands_solution_packed_assets_loader.js",
+      "./mediapipe/hands/hands_solution_packed_assets.data",
+      "./mediapipe/hands/hand_landmark_full.tflite",
+      "./mediapipe/hands/hands.binarypb",
     ];
 
     /** Variants requested for the intro (Sparkle FIREWORK_VARIANTS subset + spellings). */
@@ -403,17 +412,22 @@
     let settleStart = 0;
     let spiralCollapseStarted = false;
     let spiralCollapseElapsed = 0;
+    let spiralCollapseStartedAt = 0;
     let spiralCollapseStartFrac = 0; // unused (kept for probe compat)
     let galaxyHomeCx = 0; // galaxy center when contraction starts
     let galaxyHomeCy = 0;
     let galaxyHoldElapsed = 0; // time spinning around parked lead before collapse
     let handoffWatch = 0;
-    let lastPhaseChangeAt = Date.now();
+    let lastPhaseChangeAt = performance.now();
     let lastPhaseSeen = phase;
+    let lastPaintAt = performance.now();
+    let hiddenAt = 0;
     let cakeScriptsInjected = false;
     let cakePrepScheduled = false;
     let cakeReady = false;
     let cakeReadyFrames = 0;
+    let cakeLoopSuspended = false;
+    let cakeLoopRestored = false;
     let veilAlpha = 1;
     let galaxySpin = 0;
     let galaxyCx = 0;
@@ -520,6 +534,12 @@
           galaxyCy,
           galaxyHoldElapsed,
           cakeReady,
+          cakeReadySource: window.__cakeReadySource || null,
+          cakeLoopSuspended,
+          frameloop: window.__cakeFrameloop || null,
+          tip: candleTip
+            ? { x: candleTip.x, y: candleTip.y, fallback: !!candleTip.fallback }
+            : null,
           lead: leadStar
             ? {
                 x: leadStar.x,
@@ -554,7 +574,7 @@
       return v;
     }
 
-    // ——— Web Audio: CC0 sample whistle→boom, synth fallback ———
+    // ——— Web Audio: CC0 sample whistle→boom (synth bridge while loading / failed) ———
     let audioCtx = null;
     let masterGain = null;
     let audioUnlocked = false;
@@ -856,7 +876,7 @@
 
     function playBuffer(buf, gainValue, rate) {
       if (!buf || !audioCtx || !masterGain) return null;
-      if (audioCtx.state === "suspended") return null;
+      // Do not bail on suspended — schedule now; resume() makes it audible (opening salvos).
       const ac = audioCtx;
       const src = ac.createBufferSource();
       src.buffer = buf;
@@ -896,11 +916,11 @@
       activeWhistles = 0;
     }
 
-    /** Synth rising bandpass-noise rocket whistle (fallback only after sample load failed). */
+    /** Synth rising bandpass-noise rocket whistle (loading / failed-sample bridge). */
     function startSynthWhistle() {
       if (!audioUnlocked || !ensureAudio()) return null;
-      if (audioCtx.state === "suspended") return null;
       if (activeWhistles >= MAX_WHISTLES) return null;
+      if (!sharedNoise) return null;
       const ac = audioCtx;
       const t0 = ac.currentTime;
       const rise = between(0.55, 0.95);
@@ -943,7 +963,10 @@
 
       src.start(t0);
       whoosh.start(t0);
+      activeSfxSources.add(src);
+      activeSfxSources.add(whoosh);
       activeWhistles += 1;
+      window.__sfxMode = "synth";
 
       let stopped = false;
       return {
@@ -962,48 +985,16 @@
             src.stop(t + 0.06);
             whoosh.stop(t + 0.06);
           } catch (_) {}
+          activeSfxSources.delete(src);
+          activeSfxSources.delete(whoosh);
         },
       };
     }
 
-    /** Launch whistle: CC0 sample preferred; synth only if recordings failed. */
-    function startLaunchWhistle() {
-      if (!audioUnlocked || !ensureAudio()) return null;
-      if (audioCtx.state === "suspended") return null;
-      if (activeWhistles >= MAX_WHISTLES) return null;
-      if (sfxLoadState === "idle" || sfxLoadState === "loading") {
-        preloadSfx();
-        return null;
-      }
-      if (whistleBuf) {
-        const ac = audioCtx;
-        const rate = between(0.92, 1.08);
-        const voice = playBuffer(whistleBuf, between(0.42, 0.58), rate);
-        if (!voice) return sfxLoadState === "failed" ? startSynthWhistle() : null;
-        activeWhistles += 1;
-        let stopped = false;
-        return {
-          stop() {
-            if (stopped) return;
-            stopped = true;
-            activeWhistles = Math.max(0, activeWhistles - 1);
-            const t = ac.currentTime;
-            try {
-              voice.g.gain.cancelScheduledValues(t);
-              voice.g.gain.setValueAtTime(Math.max(voice.g.gain.value, 0.0001), t);
-              voice.g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
-              voice.src.stop(t + 0.07);
-            } catch (_) {}
-          },
-        };
-      }
-      return sfxLoadState === "failed" ? startSynthWhistle() : null;
-    }
-
-    /** Synth boom fallback (thump + crack) — only after sample load failed. */
+    /** Synth boom fallback (thump + crack). */
     function playSynthBoom(kind) {
       if (!audioUnlocked || !ensureAudio()) return;
-      if (audioCtx.state === "suspended") return;
+      if (!sharedNoise) return;
       const ac = audioCtx;
       const t0 = ac.currentTime;
 
@@ -1037,6 +1028,8 @@
       cg.connect(masterGain);
       crack.start(t0);
       crack.stop(t0 + 0.24);
+      activeSfxSources.add(crack);
+      crack.onended = () => activeSfxSources.delete(crack);
 
       const snap = ac.createBufferSource();
       snap.buffer = sharedNoise;
@@ -1052,43 +1045,60 @@
       sg.connect(masterGain);
       snap.start(t0);
       snap.stop(t0 + 0.06);
-
-      if (kind === "crackle" || kind === "crossette") {
-        for (let i = 0; i < 5; i++) {
-          const delay = 0.06 + i * 0.04 + Math.random() * 0.02;
-          const pop = ac.createBufferSource();
-          pop.buffer = sharedNoise;
-          const pf = ac.createBiquadFilter();
-          pf.type = "bandpass";
-          pf.Q.value = 6;
-          pf.frequency.value = between(1800, 4200);
-          const pg = ac.createGain();
-          pg.gain.setValueAtTime(0.0001, t0 + delay);
-          pg.gain.exponentialRampToValueAtTime(0.08, t0 + delay + 0.003);
-          pg.gain.exponentialRampToValueAtTime(0.0001, t0 + delay + 0.04);
-          pop.connect(pf);
-          pf.connect(pg);
-          pg.connect(masterGain);
-          pop.start(t0 + delay);
-          pop.stop(t0 + delay + 0.05);
-        }
-      }
+      activeSfxSources.add(snap);
+      snap.onended = () => activeSfxSources.delete(snap);
+      window.__sfxMode = "synth";
     }
 
-    /** Sharp go-off boom: CC0 sample preferred; synth only if recordings failed. */
-    function playExplosionBoom(kind) {
-      if (!audioUnlocked || !ensureAudio()) return;
-      if (audioCtx.state === "suspended") return;
+    /**
+     * Launch whistle: CC0 sample preferred; synth while samples load or if decode failed
+     * so opening fireworks are never silent (v10 opening UX).
+     */
+    function startLaunchWhistle() {
+      if (!audioUnlocked || !ensureAudio()) return null;
+      if (activeWhistles >= MAX_WHISTLES) return null;
       if (sfxLoadState === "idle" || sfxLoadState === "loading") {
         preloadSfx();
-        return;
+      }
+      if (whistleBuf) {
+        const ac = audioCtx;
+        const rate = between(0.92, 1.08);
+        const voice = playBuffer(whistleBuf, between(0.42, 0.58), rate);
+        if (!voice) return startSynthWhistle();
+        window.__sfxMode = "recorded";
+        activeWhistles += 1;
+        let stopped = false;
+        return {
+          stop() {
+            if (stopped) return;
+            stopped = true;
+            activeWhistles = Math.max(0, activeWhistles - 1);
+            const t = ac.currentTime;
+            try {
+              voice.g.gain.cancelScheduledValues(t);
+              voice.g.gain.setValueAtTime(Math.max(voice.g.gain.value, 0.0001), t);
+              voice.g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+              voice.src.stop(t + 0.07);
+            } catch (_) {}
+          },
+        };
+      }
+      return startSynthWhistle();
+    }
+
+    /** Sharp go-off boom: CC0 sample preferred, synth fallback (opening / failed decode). */
+    function playExplosionBoom(kind) {
+      if (!audioUnlocked || !ensureAudio()) return;
+      if (sfxLoadState === "idle" || sfxLoadState === "loading") {
+        preloadSfx();
       }
       if (boomBufs.length) {
         const buf = boomBufs[(Math.random() * boomBufs.length) | 0];
         playBuffer(buf, between(0.55, 0.78), between(0.94, 1.06));
+        window.__sfxMode = "recorded";
         return;
       }
-      if (sfxLoadState === "failed") playSynthBoom(kind);
+      playSynthBoom(kind);
     }
 
     function installFiberCaptureHook() {
@@ -2073,44 +2083,85 @@
         CAKE_SCRIPTS[2],
         "./wish-layer.css?v=120",
         ...MEDIAPIPE_SCRIPTS,
-        "./mediapipe/hands/hands_solution_simd_wasm_bin.js",
-        "./mediapipe/hands/hand_landmark_full.tflite",
+        ...MEDIAPIPE_ASSETS,
       ];
       for (const href of urls) {
         try {
           const link = document.createElement("link");
           link.rel = "prefetch";
-          link.as = href.endsWith(".js") ? "script" : "fetch";
+          if (href.endsWith(".js")) link.as = "script";
+          else if (href.endsWith(".wasm")) link.as = "fetch";
+          else link.as = "fetch";
           link.href = href;
+          link.crossOrigin = "anonymous";
           document.head.appendChild(link);
         } catch (_) {}
       }
     }
 
-    /** Decode MediaPipe scripts early so camera activate is warm; never opens camera. */
-    function preloadGestureEngine() {
-      if (gesturePreloadStarted) return;
+    function loadScriptOnce(src) {
+      return new Promise((resolve, reject) => {
+        const ex = document.querySelector(`script[src="${src}"]`);
+        if (ex) {
+          if (ex.dataset.bcLoaded === "1") {
+            resolve();
+            return;
+          }
+          if (ex.dataset.bcLoaded === "error") {
+            reject(new Error("Failed to load " + src));
+            return;
+          }
+          const ok = () => resolve();
+          const bad = () => reject(new Error("Failed to load " + src));
+          ex.addEventListener("load", ok, { once: true });
+          ex.addEventListener("error", bad, { once: true });
+          return;
+        }
+        const s = document.createElement("script");
+        s.src = src;
+        s.async = true;
+        s.dataset.bcLoaded = "0";
+        s.onload = () => {
+          s.dataset.bcLoaded = "1";
+          resolve();
+        };
+        s.onerror = () => {
+          s.dataset.bcLoaded = "error";
+          reject(new Error("Failed to load " + src));
+        };
+        document.body.appendChild(s);
+      });
+    }
+
+    /**
+     * One MediaPipe owner: shared promise used by intro prefetch + cake activate.
+     * Never opens the camera; only loads control/drawing/hands scripts once.
+     */
+    function ensureGesturePreloadPromise() {
+      if (window.__birthdayGesturePreloadPromise) return window.__birthdayGesturePreloadPromise;
       gesturePreloadStarted = true;
       window.__birthdayGesturePreloadStarted = true;
+      window.__birthdayGesturePreloadPromise = Promise.all(
+        MEDIAPIPE_SCRIPTS.map((src) => loadScriptOnce(src).catch(() => null))
+      ).then(() => !!window.Hands);
+      return window.__birthdayGesturePreloadPromise;
+    }
+
+    /** Decode MediaPipe scripts early so camera activate is warm; never opens camera. */
+    function preloadGestureEngine() {
+      if (gesturePreloadStarted && window.__birthdayGesturePreloadPromise) {
+        // Still prefer cake's loader once the module exports it (same shared promise).
+        if (typeof window.__birthdayPreloadGestures === "function") {
+          window.__birthdayPreloadGestures().catch(() => {});
+        }
+        return;
+      }
       const run = () => {
         if (typeof window.__birthdayPreloadGestures === "function") {
           window.__birthdayPreloadGestures().catch(() => {});
           return;
         }
-        for (const src of MEDIAPIPE_SCRIPTS) {
-          if (document.querySelector(`script[src="${src}"]`)) continue;
-          const s = document.createElement("script");
-          s.src = src;
-          s.async = true;
-          s.dataset.bcLoaded = "0";
-          s.onload = () => {
-            s.dataset.bcLoaded = "1";
-          };
-          s.onerror = () => {
-            s.dataset.bcLoaded = "error";
-          };
-          document.body.appendChild(s);
-        }
+        ensureGesturePreloadPromise();
       };
       if (cakeScriptsInjected) run();
       else window.setTimeout(run, 0);
@@ -2118,15 +2169,95 @@
 
     /** Prep real cake behind the gate early; keep HUD hidden until handoff. */
     function prepCakeEarly() {
-      if (cakePrepScheduled || cakeScriptsInjected) return;
+      if (cakePrepScheduled || cakeScriptsInjected || finished) return;
       cakePrepScheduled = true;
       document.documentElement.classList.add("intro-cake-warming");
       document.documentElement.classList.remove("intro-cake-ready");
       // Defer heavy module parse/WebGL so the intro RAF can keep painting words/galaxy.
       window.setTimeout(() => {
+        if (finished || cakeScriptsInjected) return;
         loadCakeBundle();
         watchCakeReady();
       }, 120);
+    }
+
+    /**
+     * After geometry/candle coords exist, switch R3F to demand-frame mode.
+     * NOTE: frameloop "never" ignores invalidate() — must use "demand" + invalidate.
+     */
+    function suspendCakeLoopIfWarm() {
+      if (cakeLoopSuspended || cakeLoopRestored || finished) return false;
+      if (phase === "ignite" || phase === "leaving") return false;
+      const st = getR3FState();
+      if (!st || typeof st.setFrameloop !== "function") return false;
+      if (!cakeReady) return false;
+      // Never invent a fallback tip — wait for a live projection so lead→candle stays true.
+      if (!candleTip || candleTip.fallback) {
+        demandCakeFrame();
+        readCandleTipScreen();
+        if (!candleTip || candleTip.fallback) return false;
+      }
+      try {
+        st.setFrameloop("demand");
+        cakeLoopSuspended = true;
+        window.__cakeFrameloop = "demand";
+        if (typeof st.invalidate === "function") st.invalidate();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    /** Demand a single R3F frame while on demand-loop (tip / seat refresh). */
+    function demandCakeFrame() {
+      const st = getR3FState();
+      if (!st) return;
+      try {
+        if (cakeLoopSuspended && st.frameloop !== "demand" && typeof st.setFrameloop === "function") {
+          st.setFrameloop("demand");
+          window.__cakeFrameloop = "demand";
+        }
+        if (typeof st.invalidate === "function") st.invalidate();
+      } catch (_) {}
+    }
+
+    /** Restore continuous cake RAF before ignition / reveal. */
+    function restoreCakeLoop(reason) {
+      if (cakeLoopRestored) return;
+      const st = getR3FState();
+      cakeLoopRestored = true;
+      cakeLoopSuspended = false;
+      try {
+        window.__cakeFrameloop = "always";
+        window.__cakeFrameloopRestore = reason || "ignite";
+        if (st && typeof st.setFrameloop === "function") st.setFrameloop("always");
+        if (st && typeof st.invalidate === "function") st.invalidate();
+      } catch (_) {}
+    }
+
+    function markCakeReady(source) {
+      if (cakeReady) return;
+      cakeReady = true;
+      try {
+        window.__cakeReadySource = source || "unknown";
+      } catch (_) {}
+      applyCakeIntroDim(true);
+      readCandleTipScreen();
+      refreshParticleLitState(true);
+      ensurePathEndsAtCandle();
+      window.setTimeout(() => {
+        if (!finished && phase !== "ignite" && phase !== "leaving") {
+          readCandleTipScreen();
+          refreshParticleLitState(true);
+          warmLiveTargetsAsync();
+          suspendCakeLoopIfWarm();
+        }
+      }, 120);
+      window.setTimeout(() => {
+        if (!finished && phase !== "ignite" && phase !== "leaving") {
+          suspendCakeLoopIfWarm();
+        }
+      }, 400);
     }
 
     function watchCakeReady() {
@@ -2134,7 +2265,8 @@
       const poll = () => {
         if (finished) return;
         const c = document.querySelector("#root canvas");
-        if (c && c.width > 8 && c.height > 8) {
+        const hasCanvas = !!(c && c.width > 8 && c.height > 8);
+        if (hasCanvas) {
           cakeReadyFrames += 1;
           const st = getR3FState();
           const hasScene = !!(st && st.scene);
@@ -2143,16 +2275,33 @@
             window.__birthdayWishFrames.length >= 8;
           // Require a live R3F scene (or long warm) so size-alone / timeout don't lock wrong frames.
           if (cakeReadyFrames >= 3 && hasWishes && (hasScene || cakeReadyFrames >= 90)) {
-            cakeReady = true;
-            applyCakeIntroDim(true);
-            readCandleTipScreen();
-            ensurePathEndsAtCandle();
+            markCakeReady(hasScene ? "scene" : "warm-frames");
             return;
           }
         }
-        if (performance.now() - start > 45000) {
-          cakeReady = true;
-          return;
+        const waited = performance.now() - start;
+        // Former bug: 45s set cakeReady=true with zero evidence. Refuse that.
+        if (waited > 45000) {
+          const st = getR3FState();
+          const hasScene = !!(st && st.scene);
+          const hasWishes =
+            Array.isArray(window.__birthdayWishFrames) &&
+            window.__birthdayWishFrames.length >= 8;
+          if (hasCanvas && hasWishes && (hasScene || cakeReadyFrames >= 3)) {
+            markCakeReady(hasScene ? "timeout-scene" : "timeout-partial");
+            return;
+          }
+          if (waited > 120000 && hasCanvas) {
+            // Absolute ceiling only when a real cake canvas exists.
+            markCakeReady("timeout-canvas-only");
+            return;
+          }
+          if (waited > 120000 && !hasCanvas) {
+            try {
+              window.__cakeReadySource = "timeout-empty-refused";
+            } catch (_) {}
+            return;
+          }
         }
         requestAnimationFrame(poll);
       };
@@ -3117,23 +3266,23 @@
     function updateSettle(now) {
       settleFrames += 1;
       ensureCakeHidden();
-      // Real frame dt for hold/collapse so SPIRAL_IN_MS stays visible under catch-up.
-      const frameDt =
-        lastGalaxyNow > 0
-          ? Math.min(0.05, Math.max(0.008, (now - lastGalaxyNow) / 1000))
-          : 0.016;
+      if (document.hidden) return;
+      // Occasional demand-frame while R3F is suspended so tip/seats stay fresh.
+      if (cakeLoopSuspended && settleFrames % 8 === 0) demandCakeFrame();
+      // v10 wall catch-up: keep galaxy→candle pacing even while cake warms.
       const wallBase = settleAssigned ? settleStart : phaseStart;
       const wall = Math.max(0, (now - wallBase) / 1000);
       const prev = motionElapsed;
-      if (!cakeReady && !settleAssigned) {
-        // During cake-load stalls, advance galaxy grow by painted frames only.
-        motionElapsed += Math.min(0.05, frameDt);
-      } else {
+      {
         const behind = wall - motionElapsed;
         const step = behind > 2.5 ? 0.45 : 0.18;
         motionElapsed = Math.min(wall, motionElapsed + step);
       }
-      const dt = Math.max(0.016, motionElapsed - prev);
+      const frameDt =
+        lastGalaxyNow > 0
+          ? Math.min(0.05, Math.max(0.008, (now - lastGalaxyNow) / 1000))
+          : 0.016;
+      void prev;
 
       // Cake still loading: keep the live galaxy turning — no freeze / hard cut
       if (!settleAssigned) {
@@ -3183,6 +3332,7 @@
         if (cakeReady && (holdReady || holdSafety)) {
           spiralCollapseStarted = true;
           spiralCollapseElapsed = 0;
+          spiralCollapseStartedAt = now;
           galaxyHomeCx = galaxyCx;
           galaxyHomeCy = galaxyCy;
           captureSpiralMomentum();
@@ -3196,6 +3346,7 @@
         return;
       }
 
+      // v10 spiral: painted-frame dt only (no wall nudge that stretches/compresses feel).
       spiralCollapseElapsed += frameDt;
       const elapsed = spiralCollapseElapsed * 1000;
       // Pure elapsed-time contraction (no leadArcFraction).
@@ -3226,6 +3377,7 @@
         absorbedFrac = absN / skyStars.length;
       }
       // Ignite once lead is on the tip and the whirlpool has mostly gathered (overlap finishes the rest).
+      // Tip-required paths only — no tip-less premature beginIgnite (v10 choreography).
       const spiralReady = absorbedFrac >= 0.8 || uAll >= 0.96;
       if (cakeReady && leadAtCandle && spiralReady && settleFrames >= 8) {
         beginIgnite();
@@ -3236,12 +3388,15 @@
       } else if (cakeReady && tip && leadStar && tipDistNow < 48 && elapsed > SPIRAL_IN_MS + 2500) {
         beginIgnite();
       } else if (cakeReady && motionElapsed > SETTLE_MS / 1000 + 18 && settleFrames >= 60) {
+        // Last-resort only — normal path must be ignite-done.
         finishHandoff("settle-timeout");
       }
     }
 
     function beginIgnite() {
       if (phase === "ignite" || finished) return;
+      // Cake must paint again under the ignite / height reveal.
+      restoreCakeLoop("ignite");
       // Do NOT force-jump the star — it already reached the tip in settle.
       const tip = readCandleTipScreen();
       if (tip && leadStar) {
@@ -3615,6 +3770,7 @@
     function finishHandoff(reason) {
       if (finished || phase === "leaving") return;
       if (!musicCueStarted) cueMusicAtHeart();
+      restoreCakeLoop(reason || "handoff");
       try {
         window.__introHandoffReason = reason || phase || "unknown";
       } catch (_) {}
@@ -3642,6 +3798,10 @@
         cancelAnimationFrame(raf);
         silenceAllSfx();
         window.removeEventListener("resize", resize);
+        document.removeEventListener("visibilitychange", onIntroVisibility);
+        document.removeEventListener("freeze", onIntroFreeze);
+        document.removeEventListener("resume", onIntroResume);
+        window.removeEventListener("pageshow", onIntroResume);
         if (!igniteCompleted && !controlsRevealed) resetCakeMaterials();
         revealControls();
         root.remove();
@@ -3660,9 +3820,10 @@
     }
 
     function setPhase(next) {
+      if (phase === next) return;
       phase = next;
       phaseStart = performance.now();
-      lastPhaseChangeAt = Date.now();
+      lastPhaseChangeAt = performance.now();
       lastPhaseSeen = next;
       if (next === "galaxy" || next === "settle" || next === "ignite") {
         motionElapsed = 0;
@@ -3672,6 +3833,7 @@
           settleFrames = 0;
           spiralCollapseStarted = false;
           spiralCollapseElapsed = 0;
+          spiralCollapseStartedAt = 0;
           spiralCollapseStartFrac = 0;
           galaxyHoldElapsed = 0;
         }
@@ -3700,8 +3862,8 @@
       snapshotLead();
       setPhase("words");
       wordsPhaseStart = performance.now();
-      handoffWatch = Date.now();
-      lastPhaseChangeAt = Date.now();
+      handoffWatch = performance.now();
+      lastPhaseChangeAt = performance.now();
       lastPhaseSeen = "words";
       // Guitar cues with heart + first sentence (before cake bundle load).
       cueMusicAtHeart();
@@ -3717,17 +3879,87 @@
       return wordIndex === LINES.length - 1 ? LINE_HOLD_FINAL_MS : LINE_HOLD_MS;
     }
 
+    /** Coherent motion clock: v10 wall catch-up (0.45/0.18), freeze while backgrounded. */
+    function advanceMotionClock(now, opts) {
+      const maxStep = opts && opts.maxStep != null ? opts.maxStep : 0.05;
+      const frameDt =
+        lastGalaxyNow > 0
+          ? Math.min(maxStep, Math.max(0.008, (now - lastGalaxyNow) / 1000))
+          : 0.016;
+      if (document.hidden) {
+        // Freeze motion while backgrounded — wall clock must not jump the spiral.
+        return { dt: 0, frameDt: 0, wall: motionElapsed };
+      }
+      const wallBase = opts && opts.wallBase != null ? opts.wallBase : phaseStart;
+      const wall = Math.max(0, (now - wallBase) / 1000);
+      const behind = wall - motionElapsed;
+      // v10 pacing: catch up toward wall time; go faster only when badly behind.
+      const step = behind > 2.5 ? 0.45 : 0.18;
+      const prev = motionElapsed;
+      motionElapsed = Math.min(wall, motionElapsed + step);
+      return { dt: Math.max(0.008, motionElapsed - prev), frameDt, wall };
+    }
+
+    function kickIntroLoop() {
+      if (!alive || finished) return;
+      // Browsers can drop the pending rAF across freeze/background; re-arm once.
+      try {
+        cancelAnimationFrame(raf);
+      } catch (_) {}
+      raf = requestAnimationFrame(loop);
+    }
+
+    function onIntroVisibility() {
+      if (document.hidden) {
+        hiddenAt = performance.now();
+        return;
+      }
+      const now = performance.now();
+      if (hiddenAt > 0) {
+        // Slide active clocks forward by sleep duration so phases resume in place.
+        const slept = Math.max(0, now - hiddenAt);
+        hiddenAt = 0;
+        phaseStart += slept;
+        if (settleStart) settleStart += slept;
+        if (wordsPhaseStart) wordsPhaseStart += slept;
+        if (heartFadeStart) heartFadeStart += slept;
+        if (spiralCollapseStartedAt) spiralCollapseStartedAt += slept;
+        lastPhaseChangeAt += slept;
+      }
+      // Refresh clocks so the next frame does not treat tab-sleep as a giant dt.
+      lastGalaxyNow = now;
+      lastPaintAt = now;
+      resumeMusicIfNeeded();
+      if (cakeLoopSuspended) demandCakeFrame();
+      kickIntroLoop();
+    }
+
+    // Page Lifecycle freeze (mobile Chrome) — same clock slide + rAF re-arm as visibility.
+    function onIntroFreeze(e) {
+      try {
+        if (e && e.persist) e.persist();
+      } catch (_) {}
+      hiddenAt = performance.now();
+    }
+    function onIntroResume() {
+      if (document.hidden) return;
+      onIntroVisibility();
+    }
+
     function advanceSequence(now) {
       if (phase !== lastPhaseSeen) {
         lastPhaseSeen = phase;
-        lastPhaseChangeAt = Date.now();
+        lastPhaseChangeAt = now;
       }
-      // Only bail if a single phase is stuck (not total intro duration)
-      if (Date.now() - lastPhaseChangeAt > HANDOFF_WATCHDOG_MS) {
+      lastPaintAt = now;
+      // Watchdog uses painted activity only (performance.now); pauses while hidden.
+      // Normal path must reach ignite-done — this is last-resort only.
+      if (!document.hidden && now - lastPhaseChangeAt > HANDOFF_WATCHDOG_MS) {
         finishHandoff("watchdog-stuck:" + phase);
         return;
       }
       if (phase === "words") {
+        if (document.hidden) return;
         const elapsed = now - phaseStart;
         const dt = Math.min(0.05, (now - (lastGalaxyNow || now)) / 1000) || 0.016;
         lastGalaxyNow = now;
@@ -3769,10 +4001,11 @@
         return;
       }
       if (phase === "galaxy") {
+        if (document.hidden) return;
         galaxyFrames += 1;
         ensureCakeHidden();
         updateHeartFade(now);
-        // Catch up toward wall time; go faster only when badly behind (sparse FPS)
+        // v10 catch-up toward wall time (restore original galaxy duration)
         const wall = Math.max(0, (now - phaseStart) / 1000);
         const behind = wall - motionElapsed;
         const step = behind > 2.5 ? 0.45 : 0.18;
@@ -3789,10 +4022,12 @@
         return;
       }
       if (phase === "settle") {
+        if (document.hidden) return;
         updateSettle(now);
         return;
       }
       if (phase === "ignite") {
+        if (document.hidden) return;
         updateIgnite(now);
       }
     }
@@ -4278,9 +4513,33 @@
       ctx.globalCompositeOperation = "source-over";
     }
 
+    // Smoothness probes (stripped of secrets; for QA only).
+    const smooth = {
+      frames: 0,
+      jank50: 0,
+      jank33: 0,
+      sumDt: 0,
+      maxDt: 0,
+      phaseEnter: {},
+      lastPhase: null,
+    };
+    window.__introSmoothness = smooth;
+
     function loop(now) {
       if (!alive) return;
       try {
+        if (last > 0) {
+          const dtMs = Math.min(250, Math.max(0, now - last));
+          smooth.frames += 1;
+          smooth.sumDt += dtMs;
+          if (dtMs > smooth.maxDt) smooth.maxDt = dtMs;
+          if (dtMs > 50) smooth.jank50 += 1;
+          if (dtMs > 33) smooth.jank33 += 1;
+        }
+        if (phase !== smooth.lastPhase) {
+          smooth.phaseEnter[phase] = now;
+          smooth.lastPhase = phase;
+        }
         if (phase === "words" || phase === "galaxy" || phase === "settle" || phase === "ignite") {
           // Soft-decay leftover fireworks during words
           if (phase === "words") {
@@ -4322,6 +4581,10 @@
 
     resize();
     window.addEventListener("resize", resize);
+    document.addEventListener("visibilitychange", onIntroVisibility);
+    document.addEventListener("freeze", onIntroFreeze);
+    document.addEventListener("resume", onIntroResume);
+    window.addEventListener("pageshow", onIntroResume);
     root.addEventListener("click", onActivate);
     root.addEventListener(
       "pointerdown",
