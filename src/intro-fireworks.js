@@ -71,9 +71,9 @@
     // Cake scripts pinned to birthday-cake-v3 / post-PR#48 cache tags.
     // index bundle: PR#74 cake-parent lerp focus restored + mobile focus scale; tiny left nudge.
     const CAKE_SCRIPTS = [
-      "./src/wish-frames.js?v=119",
-      "./assets/index-CZPyPNxJ.js?v=129",
-      "./src/wish-layer.js?v=119",
+      "./src/wish-frames.js?v=120",
+      "./assets/index-CZPyPNxJ.js?v=130",
+      "./src/wish-layer.js?v=120",
     ];
     const MUSIC_URL = "./audio/happy-birthday-acoustic-guitar.mp3";
 
@@ -664,6 +664,10 @@
       const el = ensureMusicEl();
       if (!el) return;
       window.__birthdayMusicWanted = true;
+      const cakeCtx = window.__birthdayAudioCtx;
+      if (cakeCtx && cakeCtx.state === "suspended") {
+        cakeCtx.resume().catch(() => {});
+      }
       if (!el.paused && !el.ended) {
         window.__birthdayMusicPlaying = true;
         return;
@@ -694,6 +698,11 @@
       if (document.hidden) return;
       if (audioCtx && audioCtx.state === "suspended") {
         audioCtx.resume().catch(() => {});
+      }
+      // Cake analyser graph (if mounted) owns element output — resume it too.
+      const cakeCtx = window.__birthdayAudioCtx;
+      if (cakeCtx && cakeCtx.state === "suspended") {
+        cakeCtx.resume().catch(() => {});
       }
       tryPlayMusic();
     }
