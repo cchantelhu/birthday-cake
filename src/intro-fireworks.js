@@ -72,12 +72,17 @@
     // index bundle bumped for world-space selected wish-frame focus (vs rotating parent).
     const CAKE_SCRIPTS = [
       "./src/wish-frames.js?v=121",
-      "./assets/index-CZPyPNxJ.js?v=132",
-      "./src/wish-layer.js?v=121",
+      "./assets/index-CZPyPNxJ.js?v=133",
+      "./src/wish-layer.js?v=122",
     ];
     const MUSIC_URL = "./audio/happy-birthday-acoustic-guitar.mp3";
     // First audible guitar sample sits ~0.333s into the file (leading silence).
     const MUSIC_AUDIBLE_START = 0.333;
+    const MEDIAPIPE_SCRIPTS = [
+      "./mediapipe/control_utils/control_utils.js",
+      "./mediapipe/drawing_utils/drawing_utils.js",
+      "./mediapipe/hands/hands.js",
+    ];
 
     /** Variants requested for the intro (Sparkle FIREWORK_VARIANTS subset + spellings). */
     const VARIANTS = [
@@ -558,13 +563,21 @@
     let sharedNoise = null;
     let whistleBuf = null;
     let boomBufs = [];
-    let sfxLoading = false;
+    // idle → loading → ready | failed. Never synth while recordings are still loading.
+    let sfxLoadState = "idle";
+    const activeSfxSources = new Set();
     // Acoustic guitar: preload early; cue at heart/first sentence (not cake load).
     let musicEl = null;
     let musicCueStarted = false;
     let musicWanted = true;
     let musicListenersBound = false;
     let musicLoopGuardBound = false;
+    let gesturePreloadStarted = false;
+    let secondaryPrefetchStarted = false;
+
+    function setMusicState(state) {
+      window.__birthdayMusicState = state;
+    }
 
     function ensureAudio() {
       if (audioCtx) return audioCtx;
@@ -611,6 +624,8 @@
     function markMusicAudible(el) {
       const ok = !!(el && !el.paused && !el.ended && !el.muted);
       window.__birthdayMusicPlaying = ok;
+      if (ok) setMusicState("playing");
+      else if (el && el.paused && musicCueStarted && musicWanted) setMusicState("blocked");
       return ok;
     }
 
@@ -703,14 +718,17 @@
       const el = ensureMusicEl();
       if (!el) return;
       window.__birthdayMusicWanted = true;
+      setMusicState(el.readyState < 2 ? "buffering" : "requested");
       // Cake analyser graph (if mounted) owns element output — resume it too.
       const cakeCtx = window.__birthdayAudioCtx;
       if (cakeCtx && cakeCtx.state === "suspended") {
+        setMusicState("suspended");
         cakeCtx.resume().catch(() => {});
       }
       if (el.muted) {
         // Muted unlock fallback is not audible success; wait for gesture unmute.
         window.__birthdayMusicPlaying = false;
+        setMusicState("blocked");
       }
       if (!el.paused && !el.ended) {
         if (el.currentTime < MUSIC_AUDIBLE_START - 0.02) {
@@ -727,6 +745,7 @@
           markMusicAudible(el);
         }).catch(() => {
           window.__birthdayMusicPlaying = false;
+          setMusicState("blocked");
         });
       } else {
         markMusicAudible(el);
@@ -740,6 +759,7 @@
       musicWanted = true;
       window.__birthdayMusicCued = true;
       window.__birthdayMusicWanted = true;
+      setMusicState("requested");
       unlockAudio();
       tryPlayMusic();
     }
@@ -794,8 +814,13 @@
     }
 
     function preloadSfx() {
-      if (!ensureAudio() || sfxLoading || (whistleBuf && boomBufs.length)) return;
-      sfxLoading = true;
+      if (!ensureAudio()) return;
+      if (sfxLoadState === "loading" || sfxLoadState === "ready") return;
+      if (whistleBuf && boomBufs.length) {
+        sfxLoadState = "ready";
+        return;
+      }
+      sfxLoadState = "loading";
       decodeSfx(SFX_WHISTLE)
         .then((buf) => {
           whistleBuf = buf;
@@ -812,10 +837,10 @@
         )
         .then((bufs) => {
           boomBufs = (bufs || []).filter(Boolean);
-          sfxLoading = false;
+          sfxLoadState = whistleBuf || boomBufs.length ? "ready" : "failed";
         })
         .catch(() => {
-          sfxLoading = false;
+          sfxLoadState = whistleBuf || boomBufs.length ? "ready" : "failed";
         });
     }
 
@@ -831,6 +856,7 @@
 
     function playBuffer(buf, gainValue, rate) {
       if (!buf || !audioCtx || !masterGain) return null;
+      if (audioCtx.state === "suspended") return null;
       const ac = audioCtx;
       const src = ac.createBufferSource();
       src.buffer = buf;
@@ -839,13 +865,41 @@
       g.gain.value = gainValue;
       src.connect(g);
       g.connect(masterGain);
-      src.start();
+      activeSfxSources.add(src);
+      src.onended = () => {
+        activeSfxSources.delete(src);
+      };
+      try {
+        src.start();
+      } catch (_) {
+        activeSfxSources.delete(src);
+        return null;
+      }
       return { src, g };
     }
 
-    /** Synth rising bandpass-noise rocket whistle (fallback). */
+    function silenceAllSfx() {
+      for (const r of rockets) {
+        if (r && r.voice && typeof r.voice.stop === "function") {
+          try {
+            r.voice.stop();
+          } catch (_) {}
+        }
+        if (r) r.voice = null;
+      }
+      for (const src of activeSfxSources) {
+        try {
+          src.stop();
+        } catch (_) {}
+      }
+      activeSfxSources.clear();
+      activeWhistles = 0;
+    }
+
+    /** Synth rising bandpass-noise rocket whistle (fallback only after sample load failed). */
     function startSynthWhistle() {
       if (!audioUnlocked || !ensureAudio()) return null;
+      if (audioCtx.state === "suspended") return null;
       if (activeWhistles >= MAX_WHISTLES) return null;
       const ac = audioCtx;
       const t0 = ac.currentTime;
@@ -912,15 +966,20 @@
       };
     }
 
-    /** Launch whistle: CC0 sample preferred, synth fallback. */
+    /** Launch whistle: CC0 sample preferred; synth only if recordings failed. */
     function startLaunchWhistle() {
       if (!audioUnlocked || !ensureAudio()) return null;
+      if (audioCtx.state === "suspended") return null;
       if (activeWhistles >= MAX_WHISTLES) return null;
+      if (sfxLoadState === "idle" || sfxLoadState === "loading") {
+        preloadSfx();
+        return null;
+      }
       if (whistleBuf) {
         const ac = audioCtx;
         const rate = between(0.92, 1.08);
         const voice = playBuffer(whistleBuf, between(0.42, 0.58), rate);
-        if (!voice) return startSynthWhistle();
+        if (!voice) return sfxLoadState === "failed" ? startSynthWhistle() : null;
         activeWhistles += 1;
         let stopped = false;
         return {
@@ -938,12 +997,13 @@
           },
         };
       }
-      return startSynthWhistle();
+      return sfxLoadState === "failed" ? startSynthWhistle() : null;
     }
 
-    /** Synth boom fallback (thump + crack). */
+    /** Synth boom fallback (thump + crack) — only after sample load failed. */
     function playSynthBoom(kind) {
       if (!audioUnlocked || !ensureAudio()) return;
+      if (audioCtx.state === "suspended") return;
       const ac = audioCtx;
       const t0 = ac.currentTime;
 
@@ -1015,32 +1075,20 @@
       }
     }
 
-    /** Sharp go-off boom: CC0 sample preferred, synth fallback. */
+    /** Sharp go-off boom: CC0 sample preferred; synth only if recordings failed. */
     function playExplosionBoom(kind) {
       if (!audioUnlocked || !ensureAudio()) return;
+      if (audioCtx.state === "suspended") return;
+      if (sfxLoadState === "idle" || sfxLoadState === "loading") {
+        preloadSfx();
+        return;
+      }
       if (boomBufs.length) {
         const buf = boomBufs[(Math.random() * boomBufs.length) | 0];
         playBuffer(buf, between(0.55, 0.78), between(0.94, 1.06));
-        // Tiny synth thump under sample for body
-        try {
-          const ac = audioCtx;
-          const t0 = ac.currentTime;
-          const thump = ac.createOscillator();
-          const tg = ac.createGain();
-          thump.type = "sine";
-          thump.frequency.setValueAtTime(between(70, 100), t0);
-          thump.frequency.exponentialRampToValueAtTime(36, t0 + 0.22);
-          tg.gain.setValueAtTime(0.0001, t0);
-          tg.gain.exponentialRampToValueAtTime(0.14, t0 + 0.006);
-          tg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.28);
-          thump.connect(tg);
-          tg.connect(masterGain);
-          thump.start(t0);
-          thump.stop(t0 + 0.3);
-        } catch (_) {}
         return;
       }
-      playSynthBoom(kind);
+      if (sfxLoadState === "failed") playSynthBoom(kind);
     }
 
     function installFiberCaptureHook() {
@@ -1995,12 +2043,77 @@
       const startRest = () => {
         if (restStarted) return;
         restStarted = true;
+        if (wishPoll) {
+          clearInterval(wishPoll);
+          wishPoll = null;
+        }
         for (const src of rest) inject(src);
+        preloadGestureEngine();
       };
+      let wishPoll = null;
       const wish = inject(wishSrc);
       wish.addEventListener("load", startRest);
       wish.addEventListener("error", startRest);
+      // Prefer frames being ready over a blind timeout; 4s remains last-resort.
+      wishPoll = window.setInterval(() => {
+        if (window.__birthdayWishFrames && window.__birthdayWishFrames.length >= 8) {
+          startRest();
+        }
+      }, 40);
       window.setTimeout(startRest, 4000);
+    }
+
+    /** Network-prefetch cake + gesture assets during fireworks (no execute / no camera). */
+    function prefetchSecondaryAssets() {
+      if (secondaryPrefetchStarted) return;
+      secondaryPrefetchStarted = true;
+      const urls = [
+        CAKE_SCRIPTS[0],
+        CAKE_SCRIPTS[1],
+        CAKE_SCRIPTS[2],
+        "./wish-layer.css?v=120",
+        ...MEDIAPIPE_SCRIPTS,
+        "./mediapipe/hands/hands_solution_simd_wasm_bin.js",
+        "./mediapipe/hands/hand_landmark_full.tflite",
+      ];
+      for (const href of urls) {
+        try {
+          const link = document.createElement("link");
+          link.rel = "prefetch";
+          link.as = href.endsWith(".js") ? "script" : "fetch";
+          link.href = href;
+          document.head.appendChild(link);
+        } catch (_) {}
+      }
+    }
+
+    /** Decode MediaPipe scripts early so camera activate is warm; never opens camera. */
+    function preloadGestureEngine() {
+      if (gesturePreloadStarted) return;
+      gesturePreloadStarted = true;
+      window.__birthdayGesturePreloadStarted = true;
+      const run = () => {
+        if (typeof window.__birthdayPreloadGestures === "function") {
+          window.__birthdayPreloadGestures().catch(() => {});
+          return;
+        }
+        for (const src of MEDIAPIPE_SCRIPTS) {
+          if (document.querySelector(`script[src="${src}"]`)) continue;
+          const s = document.createElement("script");
+          s.src = src;
+          s.async = true;
+          s.dataset.bcLoaded = "0";
+          s.onload = () => {
+            s.dataset.bcLoaded = "1";
+          };
+          s.onerror = () => {
+            s.dataset.bcLoaded = "error";
+          };
+          document.body.appendChild(s);
+        }
+      };
+      if (cakeScriptsInjected) run();
+      else window.setTimeout(run, 0);
     }
 
     /** Prep real cake behind the gate early; keep HUD hidden until handoff. */
@@ -2023,7 +2136,13 @@
         const c = document.querySelector("#root canvas");
         if (c && c.width > 8 && c.height > 8) {
           cakeReadyFrames += 1;
-          if (cakeReadyFrames >= 3) {
+          const st = getR3FState();
+          const hasScene = !!(st && st.scene);
+          const hasWishes =
+            Array.isArray(window.__birthdayWishFrames) &&
+            window.__birthdayWishFrames.length >= 8;
+          // Require a live R3F scene (or long warm) so size-alone / timeout don't lock wrong frames.
+          if (cakeReadyFrames >= 3 && hasWishes && (hasScene || cakeReadyFrames >= 90)) {
             cakeReady = true;
             applyCakeIntroDim(true);
             readCandleTipScreen();
@@ -2998,19 +3117,22 @@
     function updateSettle(now) {
       settleFrames += 1;
       ensureCakeHidden();
-      const wallBase = settleAssigned ? settleStart : phaseStart;
-      const wall = Math.max(0, (now - wallBase) / 1000);
-      const prev = motionElapsed;
-      {
-        const behind = wall - motionElapsed;
-        const step = behind > 2.5 ? 0.45 : 0.18;
-        motionElapsed = Math.min(wall, motionElapsed + step);
-      }
       // Real frame dt for hold/collapse so SPIRAL_IN_MS stays visible under catch-up.
       const frameDt =
         lastGalaxyNow > 0
           ? Math.min(0.05, Math.max(0.008, (now - lastGalaxyNow) / 1000))
           : 0.016;
+      const wallBase = settleAssigned ? settleStart : phaseStart;
+      const wall = Math.max(0, (now - wallBase) / 1000);
+      const prev = motionElapsed;
+      if (!cakeReady && !settleAssigned) {
+        // During cake-load stalls, advance galaxy grow by painted frames only.
+        motionElapsed += Math.min(0.05, frameDt);
+      } else {
+        const behind = wall - motionElapsed;
+        const step = behind > 2.5 ? 0.45 : 0.18;
+        motionElapsed = Math.min(wall, motionElapsed + step);
+      }
       const dt = Math.max(0.016, motionElapsed - prev);
 
       // Cake still loading: keep the live galaxy turning — no freeze / hard cut
@@ -3518,6 +3640,8 @@
         finished = true;
         alive = false;
         cancelAnimationFrame(raf);
+        silenceAllSfx();
+        window.removeEventListener("resize", resize);
         if (!igniteCompleted && !controlsRevealed) resetCakeMaterials();
         revealControls();
         root.remove();
@@ -3559,7 +3683,8 @@
       if (phase !== "show") return;
       // Last burst: sparks fade; birth ONE bright lead spark with thin trail
       birthLeadFromField();
-      // Soft-kill remaining fireworks field
+      // Soft-kill remaining fireworks field — stop discarded rocket audio first.
+      silenceAllSfx();
       for (const p of particles) {
         p.alpha *= 0.55;
         p.decay = (p.decay || 0.02) * 2.5;
@@ -4208,7 +4333,10 @@
 
     unlockAudio();
     preloadMusic();
+    preloadSfx();
     bindMusicRecovery();
+    // Warm cake/gesture network during opening fireworks (bounded; never blocks first frame).
+    window.setTimeout(prefetchSecondaryAssets, 240);
 
     if (reduce) {
       // Reduced-motion still needs the animation loop for words→galaxy→handoff.

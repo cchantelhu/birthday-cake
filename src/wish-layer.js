@@ -96,19 +96,38 @@ function wireWishFrameHotkey() {
   });
 }
 
+function syncChrome() {
+  const hudOk = applyParticleHud();
+  demotePhotoGallery();
+  demoteInstructionPanel();
+  return hudOk;
+}
+
 document.title = greetingText(gift.name);
 wireWishFrameHotkey();
 
+// Short boot sync only — no permanent 1.5s document scan / 80-frame HUD loop.
 let hudTries = 0;
 (function syncHud() {
-  applyParticleHud();
-  demotePhotoGallery();
-  demoteInstructionPanel();
-  if (hudTries++ > 80) return;
+  const ok = syncChrome();
+  if (ok || hudTries++ > 48) {
+    // Watch root mutations briefly in case React remounts greeting chrome.
+    const root = document.getElementById('root');
+    if (!root || typeof MutationObserver === 'undefined') return;
+    let idle = 0;
+    const mo = new MutationObserver(() => {
+      syncChrome();
+      idle = 0;
+    });
+    mo.observe(root, { childList: true, subtree: true });
+    const tick = window.setInterval(() => {
+      idle += 1;
+      if (idle > 8 || document.hidden) {
+        mo.disconnect();
+        clearInterval(tick);
+      }
+    }, 1000);
+    return;
+  }
   requestAnimationFrame(syncHud);
 })();
-setInterval(() => {
-  applyParticleHud();
-  demotePhotoGallery();
-  demoteInstructionPanel();
-}, 1500);
