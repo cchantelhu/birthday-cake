@@ -1,82 +1,58 @@
-# Birthday Cake · Happy Birthday
+# Birthday Cake
 
-A browser-based 3D interactive birthday cake page with gesture control, photo slideshow, music, and celebration particles. Sibling of [christmas-tree](https://github.com/cchantelhu/christmas-tree) (that repo is unchanged).
+A quiet little birthday gift you open in the browser: fireworks, a heart of light, a galaxy that settles into cake, then a sparkly particle cake you can play with.
 
-## Try it online
+**Live:** [https://cchantelhu.github.io/birthday-cake/](https://cchantelhu.github.io/birthday-cake/)
 
-- Desktop (full experience): https://cchantelhu.github.io/birthday-cake/
-- Mobile lite: https://cchantelhu.github.io/birthday-cake/?lite=1
+## The experience
 
-**You must enable GitHub Pages yourself** (this app cannot): repo **Settings → Pages → Deploy from a branch → `main` / root (`/`)**.
+The page starts on its own — no “begin” button.
 
-On phones, Safari or Chrome is recommended.
+1. **Fireworks** — A short night-sky opening. Soft whistle and boom; one bright lead spark stays after the last burst.
+2. **Heart + guitar** — Four short lines appear while the lead star traces a heart around them. Acoustic guitar music cues with the heart (the first audible note aligns with that moment) and keeps playing through the rest of the gift.
+3. **Galaxy → candle** — The heart dissolves into a champagne-gold spiral galaxy. Stars spiral inward to the candle tip, ignite it, then the cake lights up tier by tier.
+4. **The cake** — An interactive particle cake on a dark stage: warm gold sparkles, a center sparkler, floating ribbons and balloons, and gold wish frames around the tiers.
 
-## How to use
+After the cake is lit, the greeting and controls fade in. Drag or touch to orbit the view. There is no on-screen gesture tutorial; the camera button stays available when you want it.
 
-1. Open the page and click once to enter.
-2. Click the camera / gesture button at the top right and allow camera access (optional). The on-screen instruction panel is removed; the camera button stays.
-3. Use these gestures in front of the camera:
-   - Open palm: birthday cake particles light up / bloom.
-   - Closed fist: particles return to the cake shape and stay clustered.
-   - Pinch: bring the next gold **wish frame** forward (eight lines from `gift-config.js`).
-4. Drag with the mouse or use touch to adjust the view.
-5. Modes: **Birthday Cake** (layered particle cake) or **Confetti Drift**.
+## Camera gestures (optional)
 
-## Personalize (one file)
+Tap the camera button (top right) and allow access if you want hand control:
 
-Edit **`gift-config.js`** at the repo root:
+| Gesture | What it does |
+|---------|----------------|
+| **Open palm** | Particles bloom and brighten |
+| **Closed fist** | Particles gather back into the cake shape |
+| **Pinch** | Brings the next gold wish frame forward, large and centered |
+
+Without a camera, press **G** to cycle wish frames the same way. You can also switch between **Birthday Cake** (layered cake) and **Confetti Drift** (full-screen sparkle drift), including by clicking the cake to expand.
+
+## Wish frames
+
+Eight gold frames float by the cake. Each holds a short birthday wish (not a photo gallery UI). Pinch or **G** cycles them one by one; the focused frame pops up large in the center of the view, then floats back out when you release.
+
+## Music
+
+An acoustic-guitar *Happy Birthday* track plays through the gift. It starts at the heart cue and continues into the cake scene. On some browsers you may need one click or tap first so audio can unlock; after that, playback continues on its own.
+
+## Personalize
+
+Edit **`gift-config.js`** at the repo root, then refresh (or push, if you use GitHub Pages):
 
 | Field | Use |
 |--------|-----|
-| `name` | Blank → “Happy birthday” |
-| `line` | Short loving line under the greeting |
-| `wishes` | Eight short lines for the gold wish frames |
-
-## What this build prioritizes
-
-- Particle cake / confetti drift / MediaPipe gesture camera.
-- Prior birthday-cake particle silhouette with candle tip.
-- Warm **gold** sparkles with clearer (less blurry) bloom.
-- Pinch cycles eight gold **wish frames** (same presentation as the old photo frames; text from `gift-config.js`).
-- Ambient sky: small ribbons, confetti, and balloons (not snow).
-- Cake toppers: fruit pieces instead of gift confetti cubes.
-- Soft Polynesian corner florals; no countdown; no wish-note overlay; photo upload demoted.
-- christmas-tree repo **untouched**.
-
-## Music (license-safe)
-
-Default track: **Happy Birthday (Acoustic Guitar)** — CC0 / public domain recording by [Tom Kincaid / VOLE.wtf](https://vole.wtf/happy-birthday/).  
-Melody of “Happy Birthday to You” is public domain in the US; this recording is released as CC0. Attribution is appreciated though not required by CC0.
-
-File: `audio/happy-birthday-acoustic-guitar.mp3`
-
-Intro fireworks SFX (CC0): `assets/sfx/` — see `assets/sfx/CREDITS.txt` (Freesound Rudmer_Rotteveel booms + SpritePilot whistle/boom slices). Synth fallback remains in `src/intro-fireworks.js`.
+| `name` | Recipient name. Leave blank for a plain “Happy birthday” |
+| `line` | Short line under the greeting |
+| `wishes` | Eight short lines for the gold frames |
 
 ## Privacy
 
-- Uploaded photos are stored in this site’s local database on the current device and browser; they are not written into this GitHub repository.
-- This version has no feature that uploads photos to a server or sends them to the site owner; photos are shown via local browser object URLs.
-- The camera feed is processed by MediaPipe hand tracking in the browser; the current code does not send the camera feed to a server.
-- Photos persist when you reopen the page on the same device and browser profile; anyone sharing that browser profile may see them.
-- Clearing this site’s data in the browser deletes locally saved photos. Photos do not sync automatically across devices or browser profiles.
+- Camera and hand tracking stay in the browser; the feed is not uploaded.
+- Any photos kept in the page’s local storage stay on that device and browser profile only.
+- Clearing this site’s data in the browser removes locally saved photos. Nothing syncs across devices by itself.
 
-## Repository contents
+## Run it yourself
 
-Static build files ready for GitHub Pages:
+Static files suitable for GitHub Pages (or any static host). Open `index.html` locally, or deploy the repo root.
 
-- `index.html` — page entry (particle app + gift-config HUD sync)
-- `assets/` — built particle JavaScript and CSS
-- `mediapipe/` — gesture recognition runtime
-- `audio/` — birthday music (CC0)
-- `assets/sfx/` — intro fireworks whistle/boom samples (CC0)
-- `src/intro-fireworks.js` — Sparkle-style fireworks intro + star-river → cake transition
-- `gift-config.js` — personalization (name, line, eight wishes)
-- `src/wish-frames.js` — builds PNG textures for the eight gold frames
-- `src/wish-layer.js` — HUD greeting sync; demotes photo-upload chrome
-- Press **G** to cycle wish frames without the camera (same as pinch)
-
-Gesture camera fixes from christmas-tree PR #2 are included here only (MediaPipe base URL + offscreen preview).
-
-## Source
-
-Adapted from [cchantelhu/christmas-tree](https://github.com/cchantelhu/christmas-tree) / upstream [nobody-r/christmas-tree](https://github.com/nobody-r/christmas-tree). Birthday retheme, cake silhouette, and audio are unique to this repository.
+Optional lite view: append `?lite=1` to the URL for a lighter mobile path.
