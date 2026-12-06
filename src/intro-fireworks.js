@@ -72,10 +72,12 @@
     // index bundle bumped for world-space selected wish-frame focus (vs rotating parent).
     const CAKE_SCRIPTS = [
       "./src/wish-frames.js?v=121",
-      "./assets/index-CZPyPNxJ.js?v=131",
+      "./assets/index-CZPyPNxJ.js?v=132",
       "./src/wish-layer.js?v=121",
     ];
     const MUSIC_URL = "./audio/happy-birthday-acoustic-guitar.mp3";
+    // First audible guitar sample sits ~0.333s into the file (leading silence).
+    const MUSIC_AUDIBLE_START = 0.333;
 
     /** Variants requested for the intro (Sparkle FIREWORK_VARIANTS subset + spellings). */
     const VARIANTS = [
@@ -562,6 +564,7 @@
     let musicCueStarted = false;
     let musicWanted = true;
     let musicListenersBound = false;
+    let musicLoopGuardBound = false;
 
     function ensureAudio() {
       if (audioCtx) return audioCtx;
@@ -595,6 +598,34 @@
     let musicBlobUrl = null;
     let musicFetchStarted = false;
 
+    /** Skip leading file silence so the first note lands with the heart cue. */
+    function snapMusicToAudibleStart(el, force) {
+      if (!el) return;
+      const t = el.currentTime || 0;
+      if (!force && t >= MUSIC_AUDIBLE_START - 0.02) return;
+      try {
+        if (el.readyState >= 1) el.currentTime = MUSIC_AUDIBLE_START;
+      } catch (_) {}
+    }
+
+    function markMusicAudible(el) {
+      const ok = !!(el && !el.paused && !el.ended && !el.muted);
+      window.__birthdayMusicPlaying = ok;
+      return ok;
+    }
+
+    function bindMusicLoopGuard(el) {
+      if (!el || musicLoopGuardBound) return;
+      musicLoopGuardBound = true;
+      // HTMLMediaElement.loop restarts at 0; jump past leading silence each wrap.
+      el.addEventListener("timeupdate", () => {
+        if (!musicCueStarted || !musicWanted || el.paused) return;
+        if (el.currentTime < MUSIC_AUDIBLE_START - 0.02) {
+          snapMusicToAudibleStart(el, true);
+        }
+      });
+    }
+
     function ensureMusicEl() {
       if (musicEl) return musicEl;
       if (window.__birthdayAudio instanceof HTMLAudioElement) {
@@ -608,13 +639,19 @@
       }
       musicEl.loop = true;
       musicEl.preload = "auto";
+      bindMusicLoopGuard(musicEl);
       // Prefer blob URL (seamless loop without Range); fall back to file URL.
       const preferred = musicBlobUrl || MUSIC_URL;
-      if (!musicSrcMatches(musicEl, preferred) && !musicSrcMatches(musicEl, MUSIC_URL)) {
+      const hasPreferred = musicSrcMatches(musicEl, preferred);
+      const hasFile = musicSrcMatches(musicEl, MUSIC_URL);
+      if (!hasPreferred && !hasFile) {
         musicEl.src = preferred;
-        try {
-          musicEl.load();
-        } catch (_) {}
+        // Avoid load() when the element already has a usable buffer / is live.
+        if (musicEl.paused && (musicEl.readyState || 0) < 2) {
+          try {
+            musicEl.load();
+          } catch (_) {}
+        }
       }
       window.__birthdayAudio = musicEl;
       return musicEl;
@@ -638,20 +675,22 @@
           const wasPlaying = el && !el.paused;
           const t = el ? el.currentTime : 0;
           // Only swap to blob before playback starts — avoids audible restart.
-          if (el && el.paused && t < 0.05) {
-            el.src = musicBlobUrl;
-            try {
-              el.load();
-            } catch (_) {}
-            if (musicCueStarted && musicWanted) tryPlayMusic();
-          } else if (el && wasPlaying) {
-            // Keep streaming file URL; blob retained for a future cold load.
+          // Never call load() while playing; never interrupt after the heart cue.
+          if (el && wasPlaying) {
             window.__birthdayMusicBlob = musicBlobUrl;
-          } else if (el && !wasPlaying) {
-            el.src = musicBlobUrl;
-            try {
-              el.load();
-            } catch (_) {}
+          } else if (el && el.paused && t < 0.05 && !musicCueStarted) {
+            if (!musicSrcMatches(el, musicBlobUrl)) {
+              el.src = musicBlobUrl;
+              if ((el.readyState || 0) < 2) {
+                try {
+                  el.load();
+                } catch (_) {}
+              }
+            }
+          } else if (el && el.paused && !musicCueStarted) {
+            if (!musicSrcMatches(el, musicBlobUrl)) {
+              el.src = musicBlobUrl;
+            }
           }
         })
         .catch(() => {
@@ -664,17 +703,33 @@
       const el = ensureMusicEl();
       if (!el) return;
       window.__birthdayMusicWanted = true;
+      // Cake analyser graph (if mounted) owns element output — resume it too.
+      const cakeCtx = window.__birthdayAudioCtx;
+      if (cakeCtx && cakeCtx.state === "suspended") {
+        cakeCtx.resume().catch(() => {});
+      }
+      if (el.muted) {
+        // Muted unlock fallback is not audible success; wait for gesture unmute.
+        window.__birthdayMusicPlaying = false;
+      }
       if (!el.paused && !el.ended) {
-        window.__birthdayMusicPlaying = true;
+        if (el.currentTime < MUSIC_AUDIBLE_START - 0.02) {
+          snapMusicToAudibleStart(el, true);
+        }
+        markMusicAudible(el);
         return;
       }
+      snapMusicToAudibleStart(el, true);
       const p = el.play();
       if (p && typeof p.then === "function") {
         p.then(() => {
-          window.__birthdayMusicPlaying = true;
+          snapMusicToAudibleStart(el, el.currentTime < MUSIC_AUDIBLE_START);
+          markMusicAudible(el);
         }).catch(() => {
           window.__birthdayMusicPlaying = false;
         });
+      } else {
+        markMusicAudible(el);
       }
     }
 
@@ -695,6 +750,16 @@
       if (audioCtx && audioCtx.state === "suspended") {
         audioCtx.resume().catch(() => {});
       }
+      const cakeCtx = window.__birthdayAudioCtx;
+      if (cakeCtx && cakeCtx.state === "suspended") {
+        cakeCtx.resume().catch(() => {});
+      }
+      const el = musicEl || window.__birthdayAudio;
+      if (el && el.muted) {
+        try {
+          el.muted = false;
+        } catch (_) {}
+      }
       tryPlayMusic();
     }
 
@@ -705,11 +770,14 @@
         unlockAudio();
         resumeMusicIfNeeded();
       };
-      document.addEventListener("pointerdown", onGesture);
+      // Capture so fireworks clicks unlock even if stopPropagation runs later.
+      document.addEventListener("pointerdown", onGesture, true);
+      document.addEventListener("touchstart", onGesture, { capture: true, passive: true });
       document.addEventListener("keydown", onGesture);
       document.addEventListener("visibilitychange", resumeMusicIfNeeded);
       window.__introMusicCleanup = () => {
-        document.removeEventListener("pointerdown", onGesture);
+        document.removeEventListener("pointerdown", onGesture, true);
+        document.removeEventListener("touchstart", onGesture, true);
         document.removeEventListener("keydown", onGesture);
         document.removeEventListener("visibilitychange", resumeMusicIfNeeded);
         musicListenersBound = false;
