@@ -574,7 +574,7 @@
       return v;
     }
 
-    // ——— Web Audio: CC0 sample whistle→boom (no synth fallback) ———
+    // ——— Web Audio: CC0 sample whistle→boom (synth bridge while loading / failed) ———
     let audioCtx = null;
     let masterGain = null;
     let audioUnlocked = false;
@@ -876,7 +876,7 @@
 
     function playBuffer(buf, gainValue, rate) {
       if (!buf || !audioCtx || !masterGain) return null;
-      if (audioCtx.state === "suspended") return null;
+      // Do not bail on suspended — schedule now; resume() makes it audible (opening salvos).
       const ac = audioCtx;
       const src = ac.createBufferSource();
       src.buffer = buf;
@@ -916,31 +916,58 @@
       activeWhistles = 0;
     }
 
-    /**
-     * Launch whistle: CC0 samples only. Synth fallback removed — stay silent if
-     * decode failed or buffers are still loading (honest autoplay / asset QA).
-     */
-    function startLaunchWhistle() {
+    /** Synth rising bandpass-noise rocket whistle (loading / failed-sample bridge). */
+    function startSynthWhistle() {
       if (!audioUnlocked || !ensureAudio()) return null;
-      if (audioCtx.state === "suspended") return null;
       if (activeWhistles >= MAX_WHISTLES) return null;
-      if (sfxLoadState === "idle" || sfxLoadState === "loading") {
-        preloadSfx();
-        return null;
-      }
-      if (!whistleBuf) {
-        window.__sfxMode = sfxLoadState === "failed" ? "silent-failed" : "silent";
-        return null;
-      }
+      if (!sharedNoise) return null;
       const ac = audioCtx;
-      const rate = between(0.92, 1.08);
-      const voice = playBuffer(whistleBuf, between(0.42, 0.58), rate);
-      if (!voice) {
-        window.__sfxMode = "silent-play-miss";
-        return null;
-      }
-      window.__sfxMode = "recorded";
+      const t0 = ac.currentTime;
+      const rise = between(0.55, 0.95);
+
+      const src = ac.createBufferSource();
+      src.buffer = sharedNoise;
+      src.loop = true;
+
+      const bp = ac.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.Q.value = 14;
+      const f0 = between(700, 1100);
+      const f1 = between(2200, 3400);
+      bp.frequency.setValueAtTime(f0, t0);
+      bp.frequency.exponentialRampToValueAtTime(f1, t0 + rise);
+
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.14, t0 + 0.08);
+      g.gain.setValueAtTime(0.14, t0 + rise);
+
+      const whoosh = ac.createBufferSource();
+      whoosh.buffer = sharedNoise;
+      whoosh.loop = true;
+      const lp = ac.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.setValueAtTime(380, t0);
+      lp.frequency.exponentialRampToValueAtTime(160, t0 + rise);
+      const wg = ac.createGain();
+      wg.gain.setValueAtTime(0.0001, t0);
+      wg.gain.exponentialRampToValueAtTime(0.06, t0 + 0.05);
+      wg.gain.setValueAtTime(0.05, t0 + rise);
+
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(masterGain);
+      whoosh.connect(lp);
+      lp.connect(wg);
+      wg.connect(masterGain);
+
+      src.start(t0);
+      whoosh.start(t0);
+      activeSfxSources.add(src);
+      activeSfxSources.add(whoosh);
       activeWhistles += 1;
+      window.__sfxMode = "synth";
+
       let stopped = false;
       return {
         stop() {
@@ -949,22 +976,121 @@
           activeWhistles = Math.max(0, activeWhistles - 1);
           const t = ac.currentTime;
           try {
-            voice.g.gain.cancelScheduledValues(t);
-            voice.g.gain.setValueAtTime(Math.max(voice.g.gain.value, 0.0001), t);
-            voice.g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
-            voice.src.stop(t + 0.07);
+            g.gain.cancelScheduledValues(t);
+            g.gain.setValueAtTime(Math.max(g.gain.value, 0.0001), t);
+            g.gain.exponentialRampToValueAtTime(0.0001, t + 0.04);
+            wg.gain.cancelScheduledValues(t);
+            wg.gain.setValueAtTime(Math.max(wg.gain.value, 0.0001), t);
+            wg.gain.exponentialRampToValueAtTime(0.0001, t + 0.04);
+            src.stop(t + 0.06);
+            whoosh.stop(t + 0.06);
           } catch (_) {}
+          activeSfxSources.delete(src);
+          activeSfxSources.delete(whoosh);
         },
       };
     }
 
-    /** Sharp go-off boom: CC0 samples only (no synth fallback). */
-    function playExplosionBoom(kind) {
+    /** Synth boom fallback (thump + crack). */
+    function playSynthBoom(kind) {
       if (!audioUnlocked || !ensureAudio()) return;
-      if (audioCtx.state === "suspended") return;
+      if (!sharedNoise) return;
+      const ac = audioCtx;
+      const t0 = ac.currentTime;
+
+      const thump = ac.createOscillator();
+      const tg = ac.createGain();
+      thump.type = "sine";
+      thump.frequency.setValueAtTime(between(95, 130), t0);
+      thump.frequency.exponentialRampToValueAtTime(between(32, 48), t0 + 0.28);
+      tg.gain.setValueAtTime(0.0001, t0);
+      tg.gain.exponentialRampToValueAtTime(0.42, t0 + 0.008);
+      tg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.38);
+      thump.connect(tg);
+      tg.connect(masterGain);
+      thump.start(t0);
+      thump.stop(t0 + 0.4);
+
+      const crack = ac.createBufferSource();
+      crack.buffer = sharedNoise;
+      const cf = ac.createBiquadFilter();
+      cf.type = "bandpass";
+      cf.Q.value = 1.2;
+      cf.frequency.setValueAtTime(between(900, 1600), t0);
+      cf.frequency.exponentialRampToValueAtTime(between(180, 320), t0 + 0.18);
+      const cg = ac.createGain();
+      const crackPeak = kind === "heart" || kind === "flower" ? 0.22 : 0.32;
+      cg.gain.setValueAtTime(0.0001, t0);
+      cg.gain.exponentialRampToValueAtTime(crackPeak, t0 + 0.006);
+      cg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
+      crack.connect(cf);
+      cf.connect(cg);
+      cg.connect(masterGain);
+      crack.start(t0);
+      crack.stop(t0 + 0.24);
+      activeSfxSources.add(crack);
+      crack.onended = () => activeSfxSources.delete(crack);
+
+      const snap = ac.createBufferSource();
+      snap.buffer = sharedNoise;
+      const sf = ac.createBiquadFilter();
+      sf.type = "highpass";
+      sf.frequency.value = 2800;
+      const sg = ac.createGain();
+      sg.gain.setValueAtTime(0.0001, t0);
+      sg.gain.exponentialRampToValueAtTime(0.16, t0 + 0.003);
+      sg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.05);
+      snap.connect(sf);
+      sf.connect(sg);
+      sg.connect(masterGain);
+      snap.start(t0);
+      snap.stop(t0 + 0.06);
+      activeSfxSources.add(snap);
+      snap.onended = () => activeSfxSources.delete(snap);
+      window.__sfxMode = "synth";
+    }
+
+    /**
+     * Launch whistle: CC0 sample preferred; synth while samples load or if decode failed
+     * so opening fireworks are never silent (v10 opening UX).
+     */
+    function startLaunchWhistle() {
+      if (!audioUnlocked || !ensureAudio()) return null;
+      if (activeWhistles >= MAX_WHISTLES) return null;
       if (sfxLoadState === "idle" || sfxLoadState === "loading") {
         preloadSfx();
-        return;
+      }
+      if (whistleBuf) {
+        const ac = audioCtx;
+        const rate = between(0.92, 1.08);
+        const voice = playBuffer(whistleBuf, between(0.42, 0.58), rate);
+        if (!voice) return startSynthWhistle();
+        window.__sfxMode = "recorded";
+        activeWhistles += 1;
+        let stopped = false;
+        return {
+          stop() {
+            if (stopped) return;
+            stopped = true;
+            activeWhistles = Math.max(0, activeWhistles - 1);
+            const t = ac.currentTime;
+            try {
+              voice.g.gain.cancelScheduledValues(t);
+              voice.g.gain.setValueAtTime(Math.max(voice.g.gain.value, 0.0001), t);
+              voice.g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+              voice.src.stop(t + 0.07);
+            } catch (_) {}
+          },
+        };
+      }
+      return startSynthWhistle();
+    }
+
+    /** Sharp go-off boom: CC0 sample preferred, synth fallback (opening / failed decode). */
+    function playExplosionBoom(kind) {
+      if (!audioUnlocked || !ensureAudio()) return;
+      if (sfxLoadState === "idle" || sfxLoadState === "loading") {
+        preloadSfx();
       }
       if (boomBufs.length) {
         const buf = boomBufs[(Math.random() * boomBufs.length) | 0];
@@ -972,7 +1098,7 @@
         window.__sfxMode = "recorded";
         return;
       }
-      window.__sfxMode = sfxLoadState === "failed" ? "silent-failed" : "silent";
+      playSynthBoom(kind);
     }
 
     function installFiberCaptureHook() {
@@ -2065,12 +2191,11 @@
       const st = getR3FState();
       if (!st || typeof st.setFrameloop !== "function") return false;
       if (!cakeReady) return false;
-      if (!candleTip) {
-        const fb = sampleFallbackCakeTargets();
-        if (fb && fb.length) {
-          const top = fb.reduce((p, c) => (c.wy > p.wy ? c : p), fb[0]);
-          candleTip = { x: top.x, y: top.y, wy: top.wy, wx: top.wx, wz: top.wz, fallback: true };
-        }
+      // Never invent a fallback tip — wait for a live projection so lead→candle stays true.
+      if (!candleTip || candleTip.fallback) {
+        demandCakeFrame();
+        readCandleTipScreen();
+        if (!candleTip || candleTip.fallback) return false;
       }
       try {
         st.setFrameloop("demand");
@@ -3141,16 +3266,23 @@
     function updateSettle(now) {
       settleFrames += 1;
       ensureCakeHidden();
+      if (document.hidden) return;
       // Occasional demand-frame while R3F is suspended so tip/seats stay fresh.
-      if (cakeLoopSuspended && settleFrames % 12 === 0) demandCakeFrame();
+      if (cakeLoopSuspended && settleFrames % 8 === 0) demandCakeFrame();
+      // v10 wall catch-up: keep galaxy→candle pacing even while cake warms.
       const wallBase = settleAssigned ? settleStart : phaseStart;
-      const clock = advanceMotionClock(now, {
-        wallBase,
-        frameOnly: !cakeReady && !settleAssigned,
-        maxStep: 0.05,
-      });
-      const frameDt = clock.frameDt || 0.016;
-      if (clock.dt === 0 && document.hidden) return;
+      const wall = Math.max(0, (now - wallBase) / 1000);
+      const prev = motionElapsed;
+      {
+        const behind = wall - motionElapsed;
+        const step = behind > 2.5 ? 0.45 : 0.18;
+        motionElapsed = Math.min(wall, motionElapsed + step);
+      }
+      const frameDt =
+        lastGalaxyNow > 0
+          ? Math.min(0.05, Math.max(0.008, (now - lastGalaxyNow) / 1000))
+          : 0.016;
+      void prev;
 
       // Cake still loading: keep the live galaxy turning — no freeze / hard cut
       if (!settleAssigned) {
@@ -3214,14 +3346,8 @@
         return;
       }
 
-      // Prefer painted-frame dt; if FPS is sparse, nudge toward wall so spiral finishes.
-      const spiralWall = Math.max(0, (now - (spiralCollapseStartedAt || now)) / 1000);
-      const spiralTarget = Math.min(SPIRAL_IN_MS / 1000 + 0.5, spiralWall);
-      if (spiralCollapseElapsed + frameDt < spiralTarget - 0.35) {
-        spiralCollapseElapsed += Math.min(0.08, frameDt + 0.03);
-      } else {
-        spiralCollapseElapsed += frameDt;
-      }
+      // v10 spiral: painted-frame dt only (no wall nudge that stretches/compresses feel).
+      spiralCollapseElapsed += frameDt;
       const elapsed = spiralCollapseElapsed * 1000;
       // Pure elapsed-time contraction (no leadArcFraction).
       const uAll = Math.min(1, elapsed / SPIRAL_IN_MS);
@@ -3251,6 +3377,7 @@
         absorbedFrac = absN / skyStars.length;
       }
       // Ignite once lead is on the tip and the whirlpool has mostly gathered (overlap finishes the rest).
+      // Tip-required paths only — no tip-less premature beginIgnite (v10 choreography).
       const spiralReady = absorbedFrac >= 0.8 || uAll >= 0.96;
       if (cakeReady && leadAtCandle && spiralReady && settleFrames >= 8) {
         beginIgnite();
@@ -3260,13 +3387,7 @@
         beginIgnite();
       } else if (cakeReady && tip && leadStar && tipDistNow < 48 && elapsed > SPIRAL_IN_MS + 2500) {
         beginIgnite();
-      } else if (cakeReady && leadStar && uAll >= 1 && elapsed > SPIRAL_IN_MS + 400 && settleFrames >= 24) {
-        // Spiral finished — ignite even if tip projection failed (software GL / suspended store).
-        beginIgnite();
-      } else if (cakeReady && spiralCollapseStarted && settleFrames > 280 && uAll >= 0.85) {
-        // Low-FPS safety: don't sit in settle forever when tip distance never collapses.
-        beginIgnite();
-      } else if (cakeReady && (motionElapsed > SETTLE_MS / 1000 + 12 || settleFrames > 300) && settleFrames >= 60) {
+      } else if (cakeReady && motionElapsed > SETTLE_MS / 1000 + 18 && settleFrames >= 60) {
         // Last-resort only — normal path must be ignite-done.
         finishHandoff("settle-timeout");
       }
@@ -3758,7 +3879,7 @@
       return wordIndex === LINES.length - 1 ? LINE_HOLD_FINAL_MS : LINE_HOLD_MS;
     }
 
-    /** Coherent motion clock: painted-frame progress with mild catch-up, no bg-tab jumps. */
+    /** Coherent motion clock: v10 wall catch-up (0.45/0.18), freeze while backgrounded. */
     function advanceMotionClock(now, opts) {
       const maxStep = opts && opts.maxStep != null ? opts.maxStep : 0.05;
       const frameDt =
@@ -3771,17 +3892,9 @@
       }
       const wallBase = opts && opts.wallBase != null ? opts.wallBase : phaseStart;
       const wall = Math.max(0, (now - wallBase) / 1000);
-      if (opts && opts.frameOnly) {
-        motionElapsed += Math.min(maxStep, frameDt);
-        return { dt: Math.min(maxStep, frameDt), frameDt, wall };
-      }
       const behind = wall - motionElapsed;
-      // Responsive under low FPS without jumping: catch up in small slices toward wall.
-      // (Old 0.45 leaps caused visible spiral jumps after stalls.)
-      let step;
-      if (behind > 3) step = 0.2;
-      else if (behind > 1) step = 0.1;
-      else step = Math.min(0.05, Math.max(frameDt, 0.016));
+      // v10 pacing: catch up toward wall time; go faster only when badly behind.
+      const step = behind > 2.5 ? 0.45 : 0.18;
       const prev = motionElapsed;
       motionElapsed = Math.min(wall, motionElapsed + step);
       return { dt: Math.max(0.008, motionElapsed - prev), frameDt, wall };
@@ -3892,7 +4005,11 @@
         galaxyFrames += 1;
         ensureCakeHidden();
         updateHeartFade(now);
-        advanceMotionClock(now, { maxStep: 0.05 });
+        // v10 catch-up toward wall time (restore original galaxy duration)
+        const wall = Math.max(0, (now - phaseStart) / 1000);
+        const behind = wall - motionElapsed;
+        const step = behind > 2.5 ? 0.45 : 0.18;
+        motionElapsed = Math.min(wall, motionElapsed + step);
         // updateGalaxy alone owns lastGalaxyNow (do not stamp it here)
         updateGalaxy(motionElapsed * 1000, now);
         if (motionElapsed * 1000 >= GALAXY_GROW_MS * 0.85 && galaxyFrames >= 12) {
