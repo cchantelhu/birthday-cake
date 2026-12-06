@@ -9,7 +9,7 @@ A browser-based 3D interactive birthday cake page with gesture control, photo sl
 
 **You must enable GitHub Pages yourself** (this app cannot): repo **Settings → Pages → Deploy from a branch → `main` / root (`/`)**.
 
-On phones, Safari or Chrome is recommended. If the WeChat in-app browser cannot access the camera, choose “Open in Safari.”
+On phones, Safari or Chrome is recommended.
 
 ## How to use
 
